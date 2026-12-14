@@ -13,3 +13,6 @@ vision/models/*.onnx
 vision/models/*.zip
 yolo*.pt
 vision/yolo*.pt
+
+# Orbbec SDK runtime logs
+Log/
