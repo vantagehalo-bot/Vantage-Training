@@ -1,5 +1,12 @@
 # Vantage Core
 
+> **New: crowd-navigation spatial audio HUD for the Gemini 335L** (`spatial_hud/`). It is silent by
+> default and uses 3D audio plus motors to say where a collision risk is. It never plays more than 2 sounds
+> at once. It includes a simulator with 18 test scenarios, a video/audio demo and a benchmark against
+> narration and beeps. See [`spatial_hud/README.md`](spatial_hud/README.md).
+> Try it: `python -m spatial_hud --simulate`.
+
+
 `vantage_core.py` is the real-time loop for the Vantage assistive wearable. It runs on a
 Raspberry Pi Compute Module 5 (Waveshare carrier) with:
 

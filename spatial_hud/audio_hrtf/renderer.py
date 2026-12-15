@@ -1,0 +1,171 @@
+"""Block-based binaural renderer: pulse scheduling, HRTF spatialisation, masking budget, limiter."""
+
+from __future__ import annotations
+
+import math
+import wave
+from typing import Dict, List, Optional
+
+import numpy as np
+from scipy.signal import fftconvolve, lfilter
+
+from ..config import AudioConfig
+from ..datatypes import Cue, CueKind
+from . import grains, tts
+from .hrtf import make_hrtf
+
+BAND_EL_DEG = (-30.0, 0.0, 30.0)
+LOUDNESS_BUDGET = 1.3   # sum of voice gains allowed before lower-priority voices are ducked
+
+
+class Limiter:
+    """Instant-attack peak limiter: output never exceeds the ceiling; smooth release."""
+
+    def __init__(self, ceiling_dbfs: float = -1.0, release_s: float = 0.15, sr: int = 24000):
+        self.ceiling = 10 ** (ceiling_dbfs / 20.0)
+        self.rel = math.exp(-1.0 / (release_s * sr))
+        self.g = 1.0
+        self.max_reduction_db = 0.0
+
+    def process(self, x: np.ndarray) -> np.ndarray:
+        peak = np.abs(x).max(axis=1) if x.ndim == 2 else np.abs(x)
+        need = np.minimum(1.0, self.ceiling / np.maximum(peak, 1e-9))
+        if need.min() >= 1.0 and self.g >= 0.999:
+            self.g = 1.0
+            return x
+        g = np.empty_like(need)
+        cur = self.g
+        rel = self.rel
+        for i in range(need.size):
+            cur = 1.0 - (1.0 - cur) * rel        # release toward unity
+            if need[i] < cur:
+                cur = need[i]                     # instant attack
+            g[i] = cur
+        self.g = cur
+        self.max_reduction_db = min(self.max_reduction_db, 20 * math.log10(max(g.min(), 1e-6)))
+        y = x * (g[:, None] if x.ndim == 2 else g)
+        return np.clip(y, -self.ceiling, self.ceiling)
+
+
+class SpatialRenderer:
+    def __init__(self, cfg: AudioConfig, max_sounds: int = 2):
+        self.cfg = cfg
+        self.sr = cfg.sample_rate
+        self.hrtf = make_hrtf(cfg.sample_rate, cfg.head_radius_m, cfg.sofa_path)
+        self.max_sounds = max_sounds
+        self.buf = np.zeros((self.sr * 3, 2), dtype=np.float32)
+        self.next_pulse: Dict[str, float] = {}
+        self.speech_key: Optional[str] = None
+        self.speech_buf = np.zeros((0, 2), dtype=np.float32)
+        self.limiter = Limiter(cfg.ceiling_dbfs, sr=cfg.sample_rate)
+        self.voices_hist: List[int] = []
+
+    # -------------------------------------------------------------- helpers
+    def _pitch(self, cue: Cue) -> float:
+        base = self.cfg.band_pitch_hz[max(0, min(2, cue.band))]
+        return {"ping": 2.0 * base, "sweep": 2.0 * self.cfg.band_pitch_hz[0], "beacon": 520.0,
+                "bell": 1.25 * base}.get(cue.timbre, base)
+
+    def _spatial_grain(self, cue: Cue) -> np.ndarray:
+        g = grains.grain(cue.timbre, round(self._pitch(cue), 1), self.sr)
+        if math.isfinite(cue.dist_m):
+            # farther = darker (air absorption + a learnable "distance" cue)
+            fc = 1200.0 + 7000.0 * float(np.clip(1.0 - cue.dist_m / 6.0, 0.0, 1.0))
+            a = math.exp(-2 * math.pi * fc / self.sr)
+            g = lfilter([1 - a], [1, -a], g).astype(np.float32) * 1.3
+        ir = self.hrtf.get_ir(cue.az_deg, BAND_EL_DEG[max(0, min(2, cue.band))])
+        return np.stack([fftconvolve(g, ir[0]), fftconvolve(g, ir[1])], axis=1).astype(np.float32)
+
+    def _add(self, sig: np.ndarray, offset: int, gain: float) -> None:
+        end = min(self.buf.shape[0], offset + sig.shape[0])
+        self.buf[offset:end] += gain * sig[: end - offset]
+
+    # -------------------------------------------------------------- main
+    def render(self, cues: List[Cue], n: int) -> np.ndarray:
+        cfg = self.cfg
+        tonal = sorted([c for c in cues if c.kind != CueKind.SPEECH], key=lambda c: c.priority)
+        speech = next((c for c in cues if c.kind == CueKind.SPEECH), None)
+        # hard cap on concurrent voices (the governor should already respect it)
+        cap = self.max_sounds - (1 if speech is not None else 0)
+        tonal = tonal[:max(0, cap)]
+        # masking budget: duck lower-priority voices if the sum of gains is too high
+        total = 0.0
+        gains = []
+        for c in tonal:
+            g = c.gain
+            if total + g > LOUDNESS_BUDGET:
+                g = max(0.0, LOUDNESS_BUDGET - total) * 0.5
+            total += g
+            gains.append(g)
+
+        keys = set()
+        for c, g in zip(tonal, gains):
+            keys.add(c.key)
+            nxt = self.next_pulse.get(c.key, 0.0)
+            period = self.sr / max(c.pulse_hz, 0.1)
+            if nxt < n and g > 0:
+                sg = self._spatial_grain(c)
+                while nxt < n:
+                    self._add(sg, int(nxt), g * cfg.master_gain)
+                    nxt += period
+            self.next_pulse[c.key] = nxt - n
+        for k in list(self.next_pulse):
+            if k not in keys:
+                del self.next_pulse[k]
+
+        # speech: start, continue, or cut (fade 10 ms) when the governor drops it
+        if speech is not None and speech.key != self.speech_key:
+            mono = tts.synth(speech.text, self.sr)
+            ir = self.hrtf.get_ir(speech.az_deg, BAND_EL_DEG[max(0, min(2, speech.band))])
+            self.speech_buf = np.stack([fftconvolve(mono, ir[0]), fftconvolve(mono, ir[1])], axis=1).astype(np.float32)
+            self.speech_buf *= speech.gain * cfg.master_gain
+            self.speech_key = speech.key
+        elif speech is None and self.speech_key is not None:
+            m = min(self.speech_buf.shape[0], int(0.01 * self.sr))
+            self.speech_buf = self.speech_buf[:m] * np.linspace(1, 0, m, dtype=np.float32)[:, None]
+            self.speech_key = None
+        if self.speech_buf.shape[0]:
+            m = min(n, self.speech_buf.shape[0])
+            self.buf[:m] += self.speech_buf[:m]
+            self.speech_buf = self.speech_buf[m:]
+
+        out = self.limiter.process(self.buf[:n].copy())
+        self.buf = np.roll(self.buf, -n, axis=0)
+        self.buf[-n:] = 0.0
+        self.voices_hist.append(len(tonal) + (1 if speech is not None else 0))
+        return out.astype(np.float32)
+
+
+class AudioSink:
+    """Collects blocks for a WAV file and optionally plays them live (sounddevice)."""
+
+    def __init__(self, sample_rate: int, live: bool = False):
+        self.sr = sample_rate
+        self.blocks: List[np.ndarray] = []
+        self.stream = None
+        if live:
+            try:
+                import sounddevice as sd
+                self.stream = sd.OutputStream(samplerate=sample_rate, channels=2, dtype="float32")
+                self.stream.start()
+            except Exception as e:  # no audio device in CI / containers
+                print(f"[audio] live playback unavailable ({e}); writing WAV only")
+
+    def write(self, block: np.ndarray) -> None:
+        self.blocks.append(block)
+        if self.stream is not None:
+            self.stream.write(block)
+
+    def save_wav(self, path: str) -> None:
+        x = np.concatenate(self.blocks) if self.blocks else np.zeros((1, 2), np.float32)
+        pcm = (np.clip(x, -1, 1) * 32767).astype(np.int16)
+        with wave.open(path, "wb") as w:
+            w.setnchannels(2)
+            w.setsampwidth(2)
+            w.setframerate(self.sr)
+            w.writeframes(pcm.tobytes())
+
+    def close(self) -> None:
+        if self.stream is not None:
+            self.stream.stop()
+            self.stream.close()

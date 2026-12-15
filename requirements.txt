@@ -1,0 +1,12 @@
+# spatial_hud core (simulator, benchmark, visualiser)
+numpy>=1.22
+scipy>=1.8
+matplotlib>=3.5
+pillow>=9.0
+pytest>=7
+# optional, on the Halo (CM5):
+# pyorbbecsdk2>=2.0   # Gemini 335L
+# sounddevice>=0.4    # live audio to the Shokz over Bluetooth
+# h5py>=3.0           # measured .sofa HRTFs
+# gpiozero>=2.0       # vibration motors
+# system packages: ffmpeg (video export), espeak-ng (spoken whispers)

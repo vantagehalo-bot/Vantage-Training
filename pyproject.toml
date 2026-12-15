@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "spatial-hud"
+version = "0.1.0"
+description = "Zero-glance spatial audio HUD for the Vantage Halo: depth reflex loop + depth-gated VLM whispers"
+requires-python = ">=3.9"
+dependencies = [
+    "numpy>=1.22",
+    "scipy>=1.8",
+    "matplotlib>=3.5",
+    "pillow>=9.0",
+]
+
+[project.optional-dependencies]
+camera = ["pyorbbecsdk2>=2.0"]          # Orbbec Gemini 335L (Pi: build from source if no wheel)
+audio = ["sounddevice>=0.4"]             # live playback to the Shokz (PortAudio)
+sofa = ["h5py>=3.0"]                     # measured HRTFs (.sofa, e.g. SADIE II / CIPIC / KEMAR)
+pi = ["gpiozero>=2.0"]                   # vibration motors
+dev = ["pytest>=7"]
+
+[project.scripts]
+spatial-hud = "spatial_hud.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["spatial_hud*"]
