@@ -191,7 +191,7 @@ function drawRadar() {
     g.fillStyle = col; g.globalAlpha = t.tier ? 1 : .5;
     g.beginPath(); g.arc(px, py, Math.max(4, 0.25 * k), 0, 2 * Math.PI); g.fill(); g.globalAlpha = 1; g.shadowBlur = 0;
     g.strokeStyle = col; g.lineWidth = 1.5; g.beginPath(); g.moveTo(px, py); g.lineTo(...P(t.x + t.vx, t.y + t.vy)); g.stroke();
-    if (t.tier) { g.fillStyle = css("--ink"); g.fillText(t.ttc != null ? `${t.ttc.toFixed(1)} s` : `${t.dist.toFixed(1)} m`, px + 9, py - 7); }
+    if (t.tier) { g.fillStyle = css("--ink"); g.fillText(t.ttc != null ? `${t.ttc.toFixed(1)} s` : `${toSteps(t.dist, S.step_m)} steps`, px + 9, py - 7); }
   }
   g.fillStyle = css("--ink"); g.beginPath(); g.arc(cx, cy, 6, 0, 2 * Math.PI); g.fill();
   for (const c of S.cues || []) {
@@ -260,9 +260,9 @@ function render() {
   $("s-sounds").textContent = (S.cues || []).length; bar("b-sounds", (S.cues || []).length / 2);
   $("t-now").textContent = S.t != null ? `t = ${S.t.toFixed(1)} s` : "";
   $("tag").innerHTML = `<span class="chip"><i style="background:${S.sensor_ok === false ? "var(--stop)" : "var(--free)"}"></i>${S.kind === "sim" ? "SIM · " + esc(S.scenario.replace(/_/g, " ")) : "LIVE · Gemini 335L"}</span>`;
-  $("chips").innerHTML = (S.cues || []).map((c) => `<span class="chip"><i style="background:${cueColor(c.kind)}"></i>${esc(cueText(c))}</span>`).join("");
+  $("chips").innerHTML = (S.cues || []).map((c) => `<span class="chip"><i style="background:${cueColor(c.kind)}"></i>${esc(cueText(c, S.step_m))}</span>`).join("");
   const log = (S.cue_log || []).slice().reverse().map((c) =>
-    `<li><span class="t">${c.t.toFixed(1)}s</span><i style="background:${cueColor(c.kind)}"></i><span>${esc(c.kind === "speech" ? `“${c.text}”` : `${c.name} · ${sideWords(c.az)}${c.dist != null ? " " + c.dist.toFixed(1) + " m" : ""}`)}</span></li>`).join("");
+    `<li><span class="t">${c.t.toFixed(1)}s</span><i style="background:${cueColor(c.kind)}"></i><span>${esc(c.kind === "speech" ? `“${c.text}”` : cueText(c, S.step_m))}</span></li>`).join("");
   if ($("log").innerHTML !== log) $("log").innerHTML = log || `<li class="muted" style="display:block">Silence. Nothing is on a collision course.</li>`;
   if (S.sim) $("pose").innerHTML = `<i></i>${S.sim.autopilot ? "autopilot" : "manual"}`;
   // voice state

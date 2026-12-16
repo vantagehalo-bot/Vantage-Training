@@ -10,7 +10,7 @@ import urllib.request
 import numpy as np
 import pytest
 
-from spatial_hud.assistant.dialogue import Assistant, metres, side_words
+from spatial_hud.assistant.dialogue import Assistant, side_words, steps
 from spatial_hud.cognition.governor import Governor
 from spatial_hud.config import GovernorConfig, HUDConfig, TTCConfig
 from spatial_hud.datatypes import CueKind, Tier, Track
@@ -33,7 +33,7 @@ class TestReplies:
     def test_reply_is_spoken_whole_and_before_whispers(self):
         g = Governor(GovernorConfig(), TTCConfig())
         g.push_speech(0.0, "Glass door ahead", 0.0)
-        long = "Go a little left, about 15 degrees. There's room for about 4 metres."
+        long = "Bear slightly left. There's room for about 6 steps, and the doorway is just past that."
         g.push_reply(0.0, long)
         cues, _ = g.step(0.0, [], [], None, True)
         sp = [c for c in cues if c.kind == CueKind.SPEECH]
@@ -41,7 +41,7 @@ class TestReplies:
 
     def test_danger_cuts_reply_then_repeats_once(self):
         g = Governor(GovernorConfig(), TTCConfig())
-        g.push_reply(0.0, "Clear ahead for about 5 metres.")
+        g.push_reply(0.0, "Clear ahead for about 7 steps.")
         assert any(c.kind == CueKind.SPEECH for c in g.step(0.0, [], [], None, True)[0])
         cues, _ = g.step(0.1, [_track(0.0, 0.5, Tier.STOP)], [], None, True)
         assert not any(c.kind == CueKind.SPEECH for c in cues)
@@ -49,7 +49,7 @@ class TestReplies:
         for k in range(2, 80):
             cues, _ = g.step(k / 15, [], [], None, True)
             said += [c.text for c in cues if c.kind == CueKind.SPEECH]
-        assert "Clear ahead for about 5 metres." in said
+        assert "Clear ahead for about 7 steps." in said
 
     def test_stop_speaking(self):
         g = Governor(GovernorConfig(), TTCConfig())
@@ -131,7 +131,9 @@ def test_reply_reaches_the_audio_channel(walk):
 
 def test_wording():
     assert side_words(0) == "ahead" and side_words(20) == "slightly right" and side_words(-60) == "on your left"
-    assert metres(0.6) == "less than a metre away" and metres(2.2) == "about 2 metres away"
+    assert steps(0.3) == "less than a step away" and steps(0.6) == "one step away"
+    assert steps(2.2) == "about 3 steps away" and steps(12.0) == "about 15 steps away"
+    assert steps(2.2, step_m=0.55) == "about 4 steps away" and steps(float("inf"), away=False) == "a long way"
 
 
 def test_wake_word_filter():
@@ -374,7 +376,7 @@ def test_speech_waits_for_synthesis():
 
     g = Governor(GovernorConfig(), TTCConfig())
     g.voice = SlowVoice()
-    g.push_reply(0.0, "Clear ahead for about 5 metres.")
+    g.push_reply(0.0, "Clear ahead for about 7 steps.")
     assert not any(c.kind == CueKind.SPEECH for c in g.step(0.0, [], [], None, True)[0])
     g.voice.ready = True
     assert any(c.kind == CueKind.SPEECH for c in g.step(0.1, [], [], None, True)[0])
@@ -391,3 +393,24 @@ def test_voice_endpoint(app):
     s = json.loads(body)
     for k in ("asleep", "listening", "rest", "wpm", "voice", "breathing", "support"):
         assert k in s
+
+
+def test_distances_are_spoken_in_steps(walk):
+    a, _ = walk
+    for q in ["what's ahead", "is it clear", "which way", "how busy is it", "any stairs", "where is the glass"]:
+        r = a.handle(q)
+        assert "metre" not in r.lower() and " m " not in f" {r} ", (q, r)
+    s = a.scene_summary()
+    assert "clear_ahead_steps" in s and not any(k.endswith("_m") for k in s)
+
+
+def test_step_length_by_voice(talk):
+    a, hud, clock = talk
+    a.handle("my steps are quite short")
+    assert a.step_m == 0.55 and a.log[-1].intent == "steps"
+    a.handle("I take long steps")
+    assert a.step_m == 0.8
+    a.handle("count average steps")
+    assert a.step_m == 0.7
+    a.handle("are there any small steps ahead")       # a question about stairs, not a setting
+    assert a.step_m == 0.7 and a.log[-1].intent == "drops"

@@ -19,6 +19,7 @@ Safety rules still win: the governor cuts an answer for any danger cue and repea
 from __future__ import annotations
 
 import math
+import os
 import re
 import threading
 import time
@@ -51,13 +52,31 @@ def side_words(az: float) -> str:
     return f"slightly {s}" if a < 30 else f"on your {s}"
 
 
-def metres(d: float) -> str:
+#: length of one walking step, in metres. Distances are spoken in steps, which a walker can feel,
+#: not metres. 0.7 m is an average adult step; set VANTAGE_STEP_M / --step-length per wearer, or say
+#: "my steps are short / long".
+STEP_M = float(os.environ.get("VANTAGE_STEP_M", "0.7") or 0.7)
+STEP_SIZES = {"short": 0.55, "normal": 0.7, "long": 0.8}
+
+
+def steps(d: float, step_m: float = STEP_M, away: bool = True) -> str:
+    """Distance as a walker counts it: "one step away", "about 4 steps away", "about 15 steps"."""
     if not math.isfinite(d):
-        return "far away"
-    if d < 1.0:
-        return "less than a metre away"
-    r = round(d * 2) / 2
-    return f"about {r:g} metre{'s' if r != 1 else ''} away"
+        return "far away" if away else "a long way"
+    n = d / max(0.2, step_m)
+    if n < 0.75:
+        txt = "less than a step"
+    elif n < 1.5:
+        txt = "one step"
+    elif n <= 10:
+        txt = f"about {round(n)} steps"
+    else:
+        txt = f"about {int(round(n / 5) * 5)} steps"
+    return txt + (" away" if away else "")
+
+
+def step_count(d: float, step_m: float = STEP_M) -> Optional[int]:
+    return None if not math.isfinite(d) else max(0, int(round(d / max(0.2, step_m))))
 
 
 @dataclass
@@ -79,8 +98,9 @@ class Assistant:
     """Turns an utterance into an answer. Call ``observe`` every frame, ``handle`` per utterance."""
 
     def __init__(self, hud, chat=None, speak: bool = True, clock: Callable[[], float] = time.time,
-                 region: str = "", hooks: Optional[Dict[str, Callable]] = None):
+                 region: str = "", hooks: Optional[Dict[str, Callable]] = None, step_m: Optional[float] = None):
         self.hud = hud
+        self.step_m = float(step_m or STEP_M)
         self.chat = chat                    # optional ChatClient (assistant/chat.py)
         self.speak = speak
         self.clock = clock
@@ -212,6 +232,9 @@ class Assistant:
             (r"\b(softer|volume down|turn it down|too loud|quieter|lower (the )?volume)\b", lambda q, m: self._volume(1 / 1.35)),
             (r"\b(test|team|developer|debug|overlay) (mode|view|screen)\b", lambda q, m: self._mode("test")),
             (r"\bwearer (mode|view|screen)\b", lambda q, m: self._mode("wearer")),
+            (r"\b(my steps are|my stride is|i take|i walk with|count) (quite |very |really )?"
+             r"(short|shorter|small|smaller|little|tiny|long|longer|big|bigger|large|normal|average)( steps| strides)?\b|"
+             r"\b(use|count) (normal|average) steps\b", self._set_steps),
             (r"\bwhat time\b|\bthe time\b", self._time),
             (r"\bwhat day\b|\b(what'?s|what is) the date\b|\btoday'?s date\b", self._date),
         ]
@@ -318,14 +341,19 @@ class Assistant:
         if f is None:
             return self._say("I can't judge the path yet. Give me a second.", intent="way")
         straight = self._straight_clear()
+        drop = self._nearest_drop()
+        warn = f"Gently, there's a drop-off {side_words(drop[0])}, {self._steps(drop[1])}. " \
+            if drop is not None and drop[1] < 3.0 else ""
         if straight >= 3.0 and abs(f.best_deg) < 10:
-            return self._say(f"Straight on is clear for {metres(straight).replace(' away', '')}.", intent="way")
+            return self._say(f"{warn}Straight on is clear for {self._steps(straight, away=False)}.", intent="way")
         if f.best_clear_m < 1.0:
-            return self._say("It's blocked close by. Let's pause a moment, or turn around.", intent="way")
-        turn = "a little" if abs(f.best_deg) < 20 else ""
+            return self._say(f"{warn}It's blocked close by. Let's pause a moment, or turn around.", intent="way")
+        a = abs(f.best_deg)
         side = "right" if f.best_deg > 0 else "left"
-        return self._say(f"Go {turn} {side}, about {abs(round(f.best_deg / 5) * 5):.0f} degrees. "
-                         f"There's room for {metres(f.best_clear_m).replace(' away', '')}.".replace("  ", " "),
+        # walking words, not degrees: under 7 straight, under 20 bear, under 40 a little, else turn
+        turn = "Keep straight" if a < 7 else f"Bear slightly {side}" if a < 20 else \
+            f"Turn {side} a little" if a < 40 else f"Turn {side}"
+        return self._say(f"{warn}{turn}. There's room for {self._steps(f.best_clear_m, away=False)}.",
                          az=f.best_deg, intent="way")
 
     def _is_clear(self, q, m) -> str:
@@ -335,17 +363,17 @@ class Assistant:
         danger = self._danger_tracks()
         drop = self._nearest_drop()
         if drop is not None and drop[1] < 3.0:
-            parts.append(f"Gently, there's a drop-off {side_words(drop[0])}, {metres(drop[1])}.")
+            parts.append(f"Gently, there's a drop-off {side_words(drop[0])}, {self._steps(drop[1])}.")
         if danger:
             tr = danger[0]
             what = "a wall" if tr.structure else "someone" if tr.max_h > 1.2 else "something low"
-            parts.append(f"Not quite. There's {what} {side_words(tr.az_deg)}, {metres(tr.dist)}.")
+            parts.append(f"Not quite. There's {what} {side_words(tr.az_deg)}, {self._steps(tr.dist)}.")
         straight = self._straight_clear()
         if not parts:
             if straight >= 2.0:
-                parts.append(f"Yes, clear ahead for {metres(straight).replace(' away', '')}.")
+                parts.append(f"Yes, clear ahead for {self._steps(straight, away=False)}.")
             else:
-                parts.append(f"Something is ahead, {metres(straight)}.")
+                parts.append(f"Something is ahead, {self._steps(straight)}.")
         return self._say(" ".join(parts), intent="clear")
 
     def _crowd(self, q, m) -> str:
@@ -358,7 +386,7 @@ class Assistant:
         s = DENSITY_WORDS.get(lvl, "It's busy")
         if n:
             coming = sum(1 for tr in people if float(tr.nearest @ tr.vel) < -0.3 * tr.dist)
-            s += f". I can see {n} {'person' if n == 1 else 'people'} within 6 metres"
+            s += f". I can see {n} {'person' if n == 1 else 'people'} within {self._steps(6.0, away=False)}"
             s += f", {coming} coming toward you." if coming else "."
         else:
             s += "."
@@ -373,7 +401,7 @@ class Assistant:
         named = [s for s in self.seen.values() if re.search(r"stair|step|curb|kerb|edge", s.label, re.I)]
         if drop is not None:
             extra = f" It looked like {named[-1].label.lower()}." if named else ""
-            return self._say(f"Yes, a drop-off {side_words(drop[0])}, {metres(drop[1])}.{extra}", az=drop[0], intent="drops")
+            return self._say(f"Yes, a drop-off {side_words(drop[0])}, {self._steps(drop[1])}.{extra}", az=drop[0], intent="drops")
         if named and self.t - named[-1].t < 20:
             return self._say(f"Earlier I saw {named[-1].label.lower()}, {side_words(named[-1].az)}. "
                              "None right in front of you now.", intent="drops")
@@ -405,8 +433,8 @@ class Assistant:
         f = self.out.free if self.out else None
         parts = [DENSITY_WORDS.get(f.density_level if f else 0, "")]
         straight = self._straight_clear()
-        parts.append(f"clear ahead for {metres(straight).replace(' away', '')}" if straight >= 2
-                     else f"something ahead, {metres(straight)}")
+        parts.append(f"clear ahead for {self._steps(straight, away=False)}" if straight >= 2
+                     else f"something ahead, {self._steps(straight)}")
         drop = self._nearest_drop()
         if drop is not None and drop[1] < 3.5:
             parts.append(f"a drop-off {side_words(drop[0])}")
@@ -437,6 +465,15 @@ class Assistant:
         ]), intent="unknown")
 
     # ------------------------------------------------------------------ helpers
+    def _steps(self, d: float, away: bool = True) -> str:
+        return steps(d, self.step_m, away)
+
+    def _set_steps(self, q, m) -> str:
+        size = "short" if re.search(r"short|small|little|tiny", q) else "long" if re.search(r"long|big|large", q) else "normal"
+        self.step_m = STEP_SIZES[size]
+        return self._say({"short": "Okay, I'll count shorter steps.", "long": "Okay, I'll count longer steps.",
+                          "normal": "Okay, I'll count average steps."}[size], intent="steps")
+
     def _say(self, text: str, az: float = 0.0, intent: str = "") -> str:
         text = re.sub(r"\s+", " ", text).strip()
         if not text:
@@ -482,15 +519,18 @@ class Assistant:
             return {"sensor": "no depth"}
         f = out.free
         people = [t for t in out.tracks if not t.structure and t.max_h > 1.2 and t.dist < 6]
+        sc = lambda d: step_count(d, self.step_m)  # noqa: E731
+        drop = self._nearest_drop()
         return {
-            "clear_ahead_m": round(self._straight_clear(), 1) if math.isfinite(self._straight_clear()) else None,
+            "distances_in": f"walking steps (one step is about {self.step_m:.2f} m)",
+            "clear_ahead_steps": sc(self._straight_clear()),
             "best_gap_deg": round(f.best_deg) if f else None,
             "crowd": DENSITY_WORDS.get(f.density_level if f else 0),
             "people_within_6m": len(people),
-            "nearest_obstacles": [{"where": side_words(t.az_deg), "m": round(t.dist, 1),
+            "nearest_obstacles": [{"where": side_words(t.az_deg), "steps": sc(t.dist),
                                    "kind": "wall" if t.structure else "person" if t.max_h > 1.2 else "low object"}
                                   for t in sorted(out.tracks, key=lambda t: t.dist)[:4]],
-            "drop_off": (lambda d: None if d is None else {"where": side_words(d[0]), "m": round(d[1], 1)})(self._nearest_drop()),
+            "drop_off": None if drop is None else {"where": side_words(drop[0]), "steps": sc(drop[1])},
             "recently_seen": [f"{s.label} ({side_words(s.az)})" for s in self.seen.values() if self.t - s.t < 60],
             "quiet_mode": self.hud.gov.quiet,
         }

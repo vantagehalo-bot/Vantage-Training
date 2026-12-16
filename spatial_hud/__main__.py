@@ -82,7 +82,7 @@ def _app(args) -> int:
     try:
         eng = Engine(source=source, mode=args.mode or "test", vlm=args.vlm, chat=args.chat, chat_model=args.chat_model,
                      play_audio=args.play, motors=not args.no_motors, fps=args.fps, region=args.region,
-                     listen=args.vosk_model or os.environ.get("VOSK_MODEL", "")).start()
+                     listen=args.vosk_model or os.environ.get("VOSK_MODEL", ""), step_m=args.step_length).start()
     except Exception as e:  # noqa: BLE001
         print(f"cannot start source {source!r}: {e}\n(use --source sim:<scenario> until the camera is attached)")
         return 3
@@ -100,7 +100,8 @@ def _wearer_headless(args) -> int:
     from .assistant.voice_in import KeyboardListener, VoskListener
     source = args.source if args.source_set else "sim:" + (args.scenario if args.scenario_set else "mall_mix")
     eng = Engine(source=source, mode="wearer", vlm=args.vlm, chat=args.chat, chat_model=args.chat_model,
-                 play_audio=args.play, motors=not args.no_motors, fps=args.fps, region=args.region).start()
+                 play_audio=args.play, motors=not args.no_motors, fps=args.fps, region=args.region,
+                 step_m=args.step_length).start()
 
     printed = set()
 
@@ -177,6 +178,8 @@ def main(argv=None) -> int:
     ap.add_argument("--chat-model", default="")
     ap.add_argument("--vosk-model", default="",
                     help="offline speech-recognition model folder: hands-free microphone for --wearer and --app")
+    ap.add_argument("--step-length", type=float, default=None,
+                    help="the wearer's step in metres (default 0.7, an average adult step); distances are spoken in steps")
     ap.add_argument("--region", default=os.environ.get("VANTAGE_REGION", ""),
                     help="country code for the crisis line the companion offers (in, us, uk, ie, ca, au)")
     ap.add_argument("--web", action="store_true", help="--wearer: also serve the minimal wearer page")

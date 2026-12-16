@@ -99,7 +99,7 @@ class AudioRing:
 class Engine:
     def __init__(self, source: str = "sim:mall_mix", mode: str = "test", vlm: str = "mock", chat: str = "none",
                  chat_model: str = "", play_audio: bool = False, motors: bool = False, fps: float = 15.0, seed: int = 0,
-                 region: str = "", listen: str = ""):
+                 region: str = "", listen: str = "", step_m: Optional[float] = None):
         self.source_spec = source
         self.mode = mode
         self.vlm_backend = vlm
@@ -123,6 +123,7 @@ class Engine:
         self._prev_keys: set = set()
         self.error = ""
         self.region = region
+        self.step_m = step_m
         self.listen_model = listen          # Vosk model folder: hands-free microphone on this machine
         self.listener = None
         self.listen_error = ""
@@ -151,12 +152,13 @@ class Engine:
         self.hud = SpatialHUD(cfg, vlm=vlm, render_audio=True)
         prev = getattr(self, "assistant", None)
         self.assistant = Assistant(self.hud, chat=make_chat(self.chat_backend, self.chat_model), region=self.region,
-                                   hooks={"mode": self._set_mode})
+                                   hooks={"mode": self._set_mode}, step_m=self.step_m)
         if prev is not None:          # the conversation (and how the wearer feels) survives a scenario switch
             self.assistant.log = prev.log[-40:]
             self.assistant.companion = prev.companion
             self.assistant.companion.say = self.assistant._say
             self.assistant.asleep = prev.asleep
+            self.assistant.step_m = prev.step_m
             self.hud.gov.quiet, self.hud.gov.whispers = prev.hud.gov.quiet, prev.hud.gov.whispers
             self.cfg.audio.tts_wpm = self.hud.gov.tts_wpm = prev.hud.cfg.audio.tts_wpm
             self.cfg.audio.master_gain = prev.hud.cfg.audio.master_gain
@@ -321,7 +323,8 @@ class Engine:
                        "asleep": a.asleep, "listening": a.conversation_open(), "rest": not self.hud.gov.whispers,
                        "wpm": int(self.cfg.audio.tts_wpm), "voice": tts.backend(),
                        "mic": "vosk" if self.listener is not None else "", "mic_error": self.listen_error,
-                       "breathing": bool(a.companion.script), "support": a.companion.line_display}
+                       "breathing": bool(a.companion.script), "support": a.companion.line_display,
+                       "step_m": a.step_m}
             if out is not None:
                 tel = out.telemetry
                 s.update(

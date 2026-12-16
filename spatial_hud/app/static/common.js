@@ -27,10 +27,21 @@ function sideWords(az) {
   return a < 30 ? `slightly ${s}` : `on your ${s}`;
 }
 
-function cueText(c) {
+// distances for people are in walking steps (same rule as the spoken answers: assistant/dialogue.py)
+function stepsText(n, cap) {
+  let t;
+  if (n == null) t = "a long way";
+  else if (n < 1) t = "less than a step";
+  else if (n === 1) t = "one step";
+  else t = `about ${n > 10 ? Math.round(n / 5) * 5 : n} steps`;
+  return cap ? t[0].toUpperCase() + t.slice(1) : t;
+}
+const toSteps = (m, stepM) => (m == null ? null : Math.max(0, Math.round(m / (stepM || 0.7))));
+
+function cueText(c, stepM) {
   if (c.kind === "speech") return `“${c.text}”`;
   let s = `${c.name} · ${sideWords(c.az)}`;
-  if (c.dist != null) s += ` ${c.dist.toFixed(1)} m`;
+  if (c.dist != null) s += ` · ${toSteps(c.dist, stepM)} steps (${c.dist.toFixed(1)} m)`;
   return s;
 }
 

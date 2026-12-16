@@ -107,14 +107,14 @@ function statusLine() {
   const sm = S.summary || {};
   const near = (sm.nearest_obstacles || [])[0];
   if (S.alert === "stop") return ["Wait a moment", near ? `Something close, ${near.where}.` : "Something is very close."];
-  if (S.alert === "drop") return ["Gently now", sm.drop_off ? `A drop-off ${sm.drop_off.where}, about ${sm.drop_off.m} m.` : "There's a drop-off ahead."];
+  if (S.alert === "drop") return ["Gently now", sm.drop_off ? `A drop-off ${sm.drop_off.where}, ${stepsText(sm.drop_off.steps)} away.` : "There's a drop-off ahead."];
   if (S.alert === "head") return ["Mind your head", near ? `Something at head height, ${near.where}.` : ""];
   if (S.breathing) return ["Breathe with me", "In slowly… and out."];
   if (S.asleep) return ["Resting quietly", "Say “Vantage” when you need me."];
   if (S.rest) return ["Taking a break", "I'll only speak up if something is very close."];
-  const clear = sm.clear_ahead_m, dens = S.free ? S.free.density : 0;
-  if (clear != null && clear < 1.5) return ["Something just ahead", `${near ? near.where[0].toUpperCase() + near.where.slice(1) + ". " : ""}Take your time.`];
-  const sub = clear == null ? "Open space ahead" : `About ${Math.round(clear)} m clear ahead`;
+  const clear = sm.clear_ahead_steps, dens = S.free ? S.free.density : 0;
+  if (clear != null && clear < 2) return ["Something just ahead", `${near ? near.where[0].toUpperCase() + near.where.slice(1) + ". " : ""}Take your time.`];
+  const sub = clear == null ? "Open space ahead" : `${stepsText(clear, true)} clear ahead`;
   return [["Path is clear", "A few people around", "It's busy, take it slowly", "Very crowded, go gently"][dens] || "Path is clear", sub];
 }
 

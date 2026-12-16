@@ -83,6 +83,10 @@ display for whoever is helping: a calm voice orb, one status sentence and live c
   - "any stairs"
   - "where's the door": it keeps looking and says "Found it"
   - "I'm lost"
+- **Distances in steps, not metres.** Every distance said to the wearer is in walking steps: "one
+  step away", "about 4 steps away", "clear for about 9 steps". The default step is 0.7 m, an
+  average adult step. Change it with `--step-length 0.6` or `VANTAGE_STEP_M`, or by voice ("my steps
+  are short / long", "count average steps"). Test mode shows both steps and metres.
 - **Voice commands:**
   - "rest mode" / "pause guidance" and "let's go" / "resume";
   - "quiet mode";
