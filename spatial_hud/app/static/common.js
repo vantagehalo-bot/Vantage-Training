@@ -37,11 +37,12 @@ function stepsText(n, cap) {
   return cap ? t[0].toUpperCase() + t.slice(1) : t;
 }
 const toSteps = (m, stepM) => (m == null ? null : Math.max(0, Math.round(m / (stepM || 0.7))));
+const stepsShort = (m, stepM) => { const n = toSteps(m, stepM); return n === 1 ? "1 step" : n === 0 ? "< 1 step" : `${n} steps`; };
 
 function cueText(c, stepM) {
   if (c.kind === "speech") return `“${c.text}”`;
   let s = `${c.name} · ${sideWords(c.az)}`;
-  if (c.dist != null) s += ` · ${toSteps(c.dist, stepM)} steps (${c.dist.toFixed(1)} m)`;
+  if (c.dist != null) s += ` · ${stepsShort(c.dist, stepM)} (${c.dist.toFixed(1)} m)`;
   return s;
 }
 

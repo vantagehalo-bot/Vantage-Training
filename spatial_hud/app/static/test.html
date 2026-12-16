@@ -191,7 +191,7 @@ function drawRadar() {
     g.fillStyle = col; g.globalAlpha = t.tier ? 1 : .5;
     g.beginPath(); g.arc(px, py, Math.max(4, 0.25 * k), 0, 2 * Math.PI); g.fill(); g.globalAlpha = 1; g.shadowBlur = 0;
     g.strokeStyle = col; g.lineWidth = 1.5; g.beginPath(); g.moveTo(px, py); g.lineTo(...P(t.x + t.vx, t.y + t.vy)); g.stroke();
-    if (t.tier) { g.fillStyle = css("--ink"); g.fillText(t.ttc != null ? `${t.ttc.toFixed(1)} s` : `${toSteps(t.dist, S.step_m)} steps`, px + 9, py - 7); }
+    if (t.tier) { g.fillStyle = css("--ink"); g.fillText(t.ttc != null ? `${t.ttc.toFixed(1)} s` : stepsShort(t.dist, S.step_m), px + 9, py - 7); }
   }
   g.fillStyle = css("--ink"); g.beginPath(); g.arc(cx, cy, 6, 0, 2 * Math.PI); g.fill();
   for (const c of S.cues || []) {

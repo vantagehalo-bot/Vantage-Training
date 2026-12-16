@@ -130,9 +130,15 @@ def make_handler(engine: Engine, fixed_mode: str = ""):
             self.send_header("Cache-Control", "no-store")
             self.send_header("Connection", "close")
             self.end_headers()
+            last = b""
             try:
                 while True:
-                    jpg = engine.jpeg(view)
+                    try:
+                        jpg = last = engine.jpeg(view)
+                    except Exception:  # noqa: BLE001 - keep the stream alive; resend the last picture
+                        if not last:
+                            raise
+                        jpg = last
                     self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " +
                                      str(len(jpg)).encode() + b"\r\n\r\n" + jpg + b"\r\n")
                     self.wfile.flush()
@@ -154,8 +160,16 @@ def lan_ip() -> str:
         return "127.0.0.1"
 
 
+class _Server(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        import sys
+        if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
+            return                     # the browser closed a request (page refresh / tab closed): not an error
+        super().handle_error(request, client_address)
+
+
 def serve(engine: Engine, host: str = "127.0.0.1", port: int = 8765, fixed_mode: str = "", block: bool = True):
-    httpd = ThreadingHTTPServer((host, port), make_handler(engine, fixed_mode))
+    httpd = _Server((host, port), make_handler(engine, fixed_mode))
     httpd.daemon_threads = True
     where = f"http://{'localhost' if host in ('127.0.0.1', '0.0.0.0') else host}:{port}/{fixed_mode}"
     print(f"Vantage app running: {where}")

@@ -56,6 +56,8 @@ class OrbbecSource:
         self.last_accel = np.array([0.0, -9.81, 0.0])
         self.last_gyro = np.zeros(3)
         self.status = ""
+        self.imu_fix = None          # (axis map, scale) worked out from the first still readings
+        self._imu_seen = []
         self.ladder = [c for c in self.LADDER if color or not c["color"]]
         self.step = 0
         self.t0 = time.monotonic()
@@ -150,9 +152,32 @@ class OrbbecSource:
         except Exception:
             return
         if a is not None:
-            self.last_accel = np.array([a.get_x(), a.get_y(), a.get_z()], float)
+            self.last_accel = self._fix_accel(np.array([a.get_x(), a.get_y(), a.get_z()], float))
         if g is not None:
             self.last_gyro = np.array([g.get_x(), g.get_y(), g.get_z()], float)
+
+    def _fix_accel(self, raw: np.ndarray) -> np.ndarray:
+        """The reflex loop expects the camera frame (x right, y down, z forward) with the
+        accelerometer reading about (0, -9.8, 0) when level. Firmware differs in sign (gravity vs
+        reaction) and units (g vs m/s^2), so learn both from the first readings: the Halo starts
+        roughly upright, so 'up' must be closest to -y."""
+        if self.imu_fix is None:
+            self._imu_seen.append(raw)
+            if len(self._imu_seen) < 20:
+                return np.array([0.0, -9.81, 0.0])
+            m = np.mean(self._imu_seen, axis=0)
+            n = float(np.linalg.norm(m))
+            scale = 9.80665 if 0.5 < n < 2.0 else 1.0           # reported in g
+            sign = -1.0 if m[1] > 0 else 1.0                     # reported gravity, not reaction
+            self.imu_fix = (sign, scale)
+            fixed = m * sign * scale
+            print(f"IMU: raw {np.round(m, 2)} -> using {np.round(fixed, 2)} "
+                  f"({'flipped' if sign < 0 else 'as is'}{', g -> m/s2' if scale != 1 else ''})", flush=True)
+            if abs(fixed[1]) < 0.7 * np.linalg.norm(fixed):
+                print("IMU: the camera isn't upright, or its axes differ; start with the camera level "
+                      "and lens facing forward", flush=True)
+        sign, scale = self.imu_fix
+        return raw * sign * scale
 
     def read(self, timeout_ms: int = 200) -> Optional[Frame]:
         deadline = time.monotonic() + timeout_ms / 1000.0

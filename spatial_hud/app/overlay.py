@@ -98,8 +98,14 @@ def render(depth: Optional[np.ndarray], rgb: Optional[np.ndarray], out: Optional
     W, H = img.size
     if out is None or up_cam is None or intr is None:
         return _jpeg(img)
-    proj = Projector(up_cam, intr, s)
-    zf = -floor_h
+    try:
+        _draw_overlay(d, out, Projector(up_cam, intr, s), -floor_h, W, H)
+    except Exception as e:  # noqa: BLE001 - the picture matters more than one bad box
+        _label(d, (W / 2, 20), f"overlay error: {type(e).__name__}", (255, 255, 255), 12, bg=(229, 57, 53, 220))
+    return _jpeg(img)
+
+
+def _draw_overlay(d, out: HUDOutput, proj: "Projector", zf: float, W: int, H: int) -> None:
 
     # IMU horizon (dashed)
     pts = [proj(4.0 * math.sin(math.radians(a)), 4.0 * math.cos(math.radians(a)), 0.0) for a in range(-50, 51, 5)]
@@ -159,7 +165,11 @@ def render(depth: Optional[np.ndarray], rgb: Optional[np.ndarray], out: Optional
         if top and bot:
             hh = abs(bot[1] - top[1])
             ww = max(14.0, 0.45 * hh)
-            d.rounded_rectangle((p[0] - ww / 2, top[1], p[0] + ww / 2, bot[1]), radius=6, outline=col + (alpha,),
+            y0, y1 = sorted((top[1], bot[1]))
+            if y1 - y0 < 4:
+                y0, y1 = p[1] - 8, p[1] + 8
+            top = (top[0], y0)
+            d.rounded_rectangle((p[0] - ww / 2, y0, p[0] + ww / 2, y1), radius=6, outline=col + (alpha,),
                                 width=3 if tr.tier >= Tier.CAUTION else 2 if risky else 1)
             ly = top[1] - 12
         else:
@@ -193,7 +203,6 @@ def render(depth: Optional[np.ndarray], rgb: Optional[np.ndarray], out: Optional
         banner = ("STOP", TIER_RGB[Tier.STOP])
     if banner:
         _label(d, (W / 2, H - 70), banner[0], (255, 255, 255), 22, bg=banner[1] + (235,))
-    return _jpeg(img)
 
 
 def _jpeg(img: Image.Image) -> bytes:
