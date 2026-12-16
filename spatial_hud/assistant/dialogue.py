@@ -252,8 +252,11 @@ class Assistant:
         if hits:
             s = max(hits, key=lambda s: s.t)
             age = self.t - s.t
-            when = "" if age < 5 else " a moment ago" if age < 30 else " earlier"
-            return self._say(f"{s.label}{when}, {side_words(s.az)}.", az=s.az, intent="find")
+            if age < 5:
+                text = f"{s.label}, {side_words(s.az)}."
+            else:
+                text = f"I saw it {'a moment ago' if age < 30 else 'earlier'}: {s.label[:1].lower() + s.label[1:]}, it was {side_words(s.az)}."
+            return self._say(text, az=s.az, intent="find")
         self.looking_for = (key, self.t)
         self.hud.query()
         return self._say(f"Looking for the {obj}.", intent="find")
