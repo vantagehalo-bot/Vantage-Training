@@ -148,6 +148,8 @@ class Engine:
             from ..capture.orbbec import OrbbecSource
             self.src = OrbbecSource(playback=source[4:] if source.startswith("bag:") else "")
             self.kind = "bag" if source.startswith("bag:") else "camera"
+            if self.src.color:
+                self.view = "rgb"          # the real picture, with the overlay drawn on it
             vlm = None   # ProcessVLM is created on the first frame, once the colour size is known
         self.source_spec = source
         self.hud = SpatialHUD(cfg, vlm=vlm, render_audio=True)
@@ -226,12 +228,19 @@ class Engine:
                 time.sleep(spare)
 
     def _step(self) -> None:
+        src = self.src
+        t0 = time.perf_counter()
+        if self.kind == "sim":
+            with self.lock:
+                frame = src.read()
+        else:
+            frame = src.read()          # waits for the camera: never while holding the lock
+        if frame is None:
+            return
+        t_cap = (time.perf_counter() - t0) * 1e3
         with self.lock:
-            t0 = time.perf_counter()
-            frame = self.src.read()
-            if frame is None:
+            if src is not self.src:     # the source was switched while we waited
                 return
-            t_cap = (time.perf_counter() - t0) * 1e3
             if self.kind != "sim" and self.hud.vlm is None and self.vlm_backend != "none":
                 from ..vlm_gate.worker import ProcessVLM
                 self.hud.vlm = ProcessVLM(self.cfg.vlm, None if frame.rgb is None else frame.rgb.shape)
@@ -310,7 +319,11 @@ class Engine:
             floor_h = self.hud.ground.h
         if f is None:
             return overlay.render(None, None, None, None, None, 1.65, width=width)
-        return overlay.render(f.depth, f.rgb, out, up, f.intrinsics, floor_h, view or self.view, width)
+        v = view or self.view
+        rgb = f.rgb
+        if v == "rgb" and hasattr(self.src, "latest_rgb"):
+            rgb = self.src.latest_rgb()     # the newest camera picture, not the one the loop last used
+        return overlay.render(f.depth, rgb, out, up, f.intrinsics, floor_h, v, width)
 
     def world(self) -> Optional[dict]:
         return self.src.world_json() if self.kind == "sim" else None

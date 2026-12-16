@@ -3,13 +3,17 @@
     pip install pyorbbecsdk2            # wheels for x86-64 and aarch64 (CM5)
     sudo cp 99-obsensor.rules /etc/udev/rules.d/   # or: SUBSYSTEM=="usb", ATTR{idVendor}=="2bc5", MODE="0666"
 
-Depth 848x480 @ 30 fps (Y16) is min-pooled 4x to 212x120 for the reflex loop, which is
-plenty for a 5x3 grid and keeps the CM5 well under the 50 ms budget. Colour (if enabled) is
-software-aligned to depth by the SDK (D2C) and only ever goes to the whisper process.
+A capture thread reads the camera at its full rate (30 fps) and keeps only the newest depth
+and colour frames, so a slow consumer never makes the camera fall behind. Depth 848x480 (Y16)
+is min-pooled 4x to 212x120 for the reflex loop. Colour is kept as it arrives (usually MJPG)
+and decoded only when someone asks for it: the live video view, or the whisper model.
+
+    python -m spatial_hud.capture.orbbec      # which stream setups deliver depth on this machine
 """
 
 from __future__ import annotations
 
+import threading
 import time
 from typing import Iterator, Optional
 
@@ -26,23 +30,16 @@ class CameraNotFound(RuntimeError):
 class OrbbecSource:
     """Live Gemini 335L (or a .bag) as Frames for the reflex loop.
 
-    The IMU runs at ~200 Hz and the video at 30 Hz, so most framesets carry only motion data.
-    read() therefore drains framesets until a depth frame arrives, keeping the newest IMU sample
-    on the way. If no depth arrives for a few seconds it steps down to a simpler stream setup
-    (no colour, then no IMU) - some USB ports and firmware can't run them all.
-
-    Colour is only for the whisper model and the colour view, so it is decoded at most a few
-    times a second; depth runs at the full camera rate.
+    The IMU runs at ~200 Hz and the video at 30 Hz, so most framesets carry only motion data;
+    the capture thread drains them all. If no depth arrives for a few seconds it steps down to
+    a simpler stream setup (no colour, then no IMU): some USB ports and firmware can't run them all.
     """
-    COLOR_HZ = 4.0
 
-    LADDER = (dict(color=True, align=False, imu=True),     # no D2C alignment: costly, and nothing needs it
-              dict(color=False, align=False, imu=True),
-              dict(color=False, align=False, imu=False))
+    LADDER = (dict(color=True, imu=True), dict(color=False, imu=True), dict(color=False, imu=False))
     NO_DEPTH_S = 3.0
 
     def __init__(self, width: int = 848, height: int = 480, fps: int = 30, downsample: int = 4,
-                 color: bool = True, playback: str = "", record: str = ""):
+                 color: bool = True, playback: str = "", record: str = "", ladder=None, verbose: bool = True):
         try:
             import pyorbbecsdk as ob
         except ImportError as e:  # pragma: no cover - depends on hardware SDK
@@ -52,29 +49,39 @@ class OrbbecSource:
         self.downsample = downsample
         self.playback = playback
         self.record = record
+        self.verbose = verbose
         self.record_dev = None
         self.pipe = None
-        self.device = None
         self.intr_full = None
-        self.last_accel = np.array([0.0, -9.81, 0.0])
-        self.last_gyro = np.zeros(3)
-        self.status = ""
-        self.rgb = None
-        self.rgb_t = 0.0
-        self.imu_fix = None          # (axis map, scale) worked out from the first still readings
-        self._imu_seen = []
-        self.ladder = [c for c in self.LADDER if color or not c["color"]]
+        self.ladder = list(ladder or [c for c in self.LADDER if color or not c["color"]])
         self.step = 0
         self.t0 = time.monotonic()
+        self.status = ""
+        # shared with the capture thread
+        self.cv = threading.Condition()
+        self.last_accel = np.array([0.0, -9.81, 0.0])
+        self.last_gyro = np.zeros(3)
+        self.imu_fix = None
+        self._imu_seen = []
+        self._depth = None            # (seq, t, z_raw uint16 HxW, scale)
+        self._color = None            # (seq, fmt, w, h, bytes)
+        self._seq_d = self._seq_c = 0
+        self._used_d = 0
+        self._rgb_cache = (-1, None)
+        self.thread = None
+        self.running = False
         self._open()
+
+    def _log(self, msg: str) -> None:
+        if self.verbose:
+            print(msg, flush=True)
 
     # ------------------------------------------------------------------ setup
     def _open(self) -> None:
         ob = self.ob
         opt = self.ladder[self.step]
         if self.playback:
-            self.device = ob.PlaybackDevice(self.playback)
-            self.pipe = ob.Pipeline(self.device)
+            self.pipe = ob.Pipeline(ob.PlaybackDevice(self.playback))
         else:
             try:
                 self.pipe = ob.Pipeline()
@@ -93,9 +100,11 @@ class OrbbecSource:
         if opt["color"]:
             try:
                 cl = self.pipe.get_stream_profile_list(ob.OBSensorType.COLOR_SENSOR)
-                cfg.enable_stream(cl.get_default_video_stream_profile())
-                if opt["align"]:
-                    cfg.set_align_mode(ob.OBAlignMode.SW_MODE)
+                try:                                     # small MJPG decodes fastest
+                    cprof = cl.get_video_stream_profile(1280, 720, ob.OBFormat.MJPG, fps)
+                except Exception:
+                    cprof = cl.get_default_video_stream_profile()
+                cfg.enable_stream(cprof)
                 self.color = True
             except Exception:
                 self.color = False
@@ -116,19 +125,27 @@ class OrbbecSource:
             self.record_dev = ob.RecordDevice(self.pipe.get_device(), self.record)
         self.last_depth_t = time.monotonic()
         self.got_depth = False
-        self.status = "camera: depth" + (" + colour" if self.color else "") + \
-            (" (aligned)" if self.color and opt["align"] else "") + (" + IMU" if self.imu else "")
-        print(self.status, flush=True)
+        self.status = "camera: depth" + (" + colour" if self.color else "") + (" + IMU" if self.imu else "")
+        self._log(self.status)
+        self.running = True
+        self.thread = threading.Thread(target=self._capture, daemon=True, name="orbbec-capture")
+        self.thread.start()
+
+    def _close_pipe(self) -> None:
+        self.running = False
+        if self.thread is not None:
+            self.thread.join(timeout=1.0)
+        try:
+            self.pipe.stop()
+        except Exception:
+            pass
 
     def _step_down(self) -> None:
         if self.step + 1 >= len(self.ladder):
             self.last_depth_t = time.monotonic()      # nothing simpler to try; keep waiting
             return
-        print(f"no depth frames for {self.NO_DEPTH_S:.0f}s with {self.status}; trying a simpler setup", flush=True)
-        try:
-            self.pipe.stop()
-        except Exception:
-            pass
+        self._log(f"no depth frames for {self.NO_DEPTH_S:.0f}s with {self.status}; trying a simpler setup")
+        self._close_pipe()
         self.step += 1
         time.sleep(0.3)
         self._open()
@@ -147,7 +164,43 @@ class OrbbecSource:
         s = self.downsample
         return (fx * w / W / s, fy * h / H / s, (cx + 0.5) * w / W / s - 0.5, (cy + 0.5) * h / H / s - 0.5)
 
-    # ------------------------------------------------------------------ frames
+    # ------------------------------------------------------------------ capture thread
+    def _capture(self) -> None:
+        while self.running:
+            try:
+                fs = self.pipe.wait_for_frames(100)
+            except Exception:
+                time.sleep(0.02)
+                continue
+            if fs is None:
+                continue
+            self._take_imu(fs)
+            try:
+                d = fs.get_depth_frame()
+                c = fs.get_color_frame() if self.color else None
+            except Exception:
+                continue
+            if c is not None:
+                try:
+                    item = (c.get_format(), c.get_width(), c.get_height(), np.array(c.get_data(), copy=True))
+                except Exception:
+                    item = None
+                if item is not None:
+                    with self.cv:
+                        self._seq_c += 1
+                        self._color = (self._seq_c,) + item
+            if d is not None:
+                try:
+                    w, h = d.get_width(), d.get_height()
+                    z = np.frombuffer(d.get_data(), dtype=np.uint16).reshape(h, w).copy()
+                    scale = d.get_depth_scale()
+                except Exception:
+                    continue
+                with self.cv:
+                    self._seq_d += 1
+                    self._depth = (self._seq_d, time.monotonic() - self.t0, z, scale)
+                    self.cv.notify_all()
+
     def _take_imu(self, fs) -> None:
         if not self.imu:
             return
@@ -176,101 +229,101 @@ class OrbbecSource:
             sign = -1.0 if m[1] > 0 else 1.0                     # reported gravity, not reaction
             self.imu_fix = (sign, scale)
             fixed = m * sign * scale
-            print(f"IMU: raw {np.round(m, 2)} -> using {np.round(fixed, 2)} "
-                  f"({'flipped' if sign < 0 else 'as is'}{', g -> m/s2' if scale != 1 else ''})", flush=True)
+            self._log(f"IMU: raw {np.round(m, 2)} -> using {np.round(fixed, 2)} "
+                      f"({'flipped' if sign < 0 else 'as is'}{', g -> m/s2' if scale != 1 else ''})")
             if abs(fixed[1]) < 0.7 * np.linalg.norm(fixed):
-                print("IMU: the camera isn't upright, or its axes differ; start with the camera level "
-                      "and lens facing forward", flush=True)
+                self._log("IMU: the camera isn't upright, or its axes differ; start with the camera level "
+                          "and lens facing forward")
         sign, scale = self.imu_fix
         return raw * sign * scale
 
+    # ------------------------------------------------------------------ consumers
+    def latest_rgb(self) -> Optional[np.ndarray]:
+        """Newest colour picture as RGB, decoded once per camera frame however often it's asked for."""
+        with self.cv:
+            c = self._color
+        if c is None:
+            return None
+        if self._rgb_cache[0] != c[0]:
+            self._rgb_cache = (c[0], _decode(self.ob, *c[1:]))
+        return self._rgb_cache[1]
+
     def read(self, timeout_ms: int = 200) -> Optional[Frame]:
+        """The newest depth frame the loop hasn't seen yet (older ones are skipped, never queued)."""
         deadline = time.monotonic() + timeout_ms / 1000.0
-        d = c = None
-        while d is None:
-            left = int((deadline - time.monotonic()) * 1000)
-            if left <= 0:
-                break
-            fs = self.pipe.wait_for_frames(max(1, min(left, 100)))
-            if fs is None:
-                continue
-            self._take_imu(fs)
-            d = fs.get_depth_frame()
-            if self.color:
-                c = fs.get_color_frame() or c
-        t = time.monotonic() - self.t0
-        if d is None:
+        with self.cv:
+            while (self._depth is None or self._depth[0] == self._used_d) and time.monotonic() < deadline:
+                self.cv.wait(max(0.001, deadline - time.monotonic()))
+            dep = self._depth if self._depth is not None and self._depth[0] != self._used_d else None
+            if dep is not None:
+                self._used_d = dep[0]
+        accel, gyro = self.last_accel.copy(), self.last_gyro.copy()
+        if dep is None:
             if time.monotonic() - self.last_depth_t > self.NO_DEPTH_S:
                 self._step_down()
-            return Frame(t=t, depth=None, accel=self.last_accel.copy(), gyro=self.last_gyro.copy(), intrinsics=(1, 1, 0, 0))
+            return Frame(t=time.monotonic() - self.t0, depth=None, accel=accel, gyro=gyro, intrinsics=(1, 1, 0, 0))
         self.last_depth_t = time.monotonic()
         if not self.got_depth:
             self.got_depth = True
-            print(f"depth frames arriving ({self.status})", flush=True)
-        w, h = d.get_width(), d.get_height()
-        z = np.frombuffer(d.get_data(), dtype=np.uint16).reshape(h, w).astype(np.float32)
-        z *= d.get_depth_scale() / 1000.0
+            self._log(f"depth frames arriving ({self.status})")
+        _, t, z_raw, scale = dep
+        h, w = z_raw.shape
+        z = z_raw.astype(np.float32) * (scale / 1000.0)
         depth = downsample_depth(z, self.downsample)
-        intr = self._intrinsics(w, h)
-        if c is not None and time.monotonic() - self.rgb_t >= 1.0 / self.COLOR_HZ:
-            self.rgb_t = time.monotonic()
-            self.rgb = _color_to_rgb(self.ob, c)
-        rgb = self.rgb
-        return Frame(t=t, depth=depth, accel=self.last_accel.copy(), gyro=self.last_gyro.copy(), intrinsics=intr, rgb=rgb)
+        rgb = self.latest_rgb() if self.color else None
+        return Frame(t=t, depth=depth, accel=accel, gyro=gyro, intrinsics=self._intrinsics(w, h), rgb=rgb)
 
     def frames(self) -> Iterator[Frame]:
         while True:
             yield self.read()
 
     def close(self) -> None:
-        if self.record_dev is not None:
-            self.record_dev = None
-        try:
-            self.pipe.stop()
-        except Exception:
-            pass
+        self._close_pipe()
+        self.record_dev = None
 
 
-def _color_to_rgb(ob, c) -> Optional[np.ndarray]:
-    w, h = c.get_width(), c.get_height()
-    data = np.asarray(c.get_data())
-    fmt = c.get_format()
+def _decode(ob, fmt, w: int, h: int, data: np.ndarray) -> Optional[np.ndarray]:
     try:
         if fmt == ob.OBFormat.RGB:
             return data.reshape(h, w, 3)
+        if fmt == ob.OBFormat.BGR:
+            return data.reshape(h, w, 3)[:, :, ::-1]
         if fmt == ob.OBFormat.MJPG:
-            import io
-            from PIL import Image
-            return np.asarray(Image.open(io.BytesIO(data.tobytes())).convert("RGB"))
+            try:
+                import cv2                                     # several times faster than PIL
+                bgr = cv2.imdecode(data.reshape(-1).view(np.uint8), cv2.IMREAD_COLOR)
+                return None if bgr is None else bgr[:, :, ::-1]
+            except ImportError:
+                import io
+                from PIL import Image
+                return np.asarray(Image.open(io.BytesIO(data.tobytes())).convert("RGB"))
+        if fmt == ob.OBFormat.YUYV:
+            import cv2
+            return cv2.cvtColor(data.reshape(h, w, 2), cv2.COLOR_YUV2RGB_YUY2)
     except Exception:
         return None
     return None
 
 
 def diagnose(seconds: float = 3.0) -> None:
-    """python -m spatial_hud.capture.orbbec : which stream setups deliver depth on this machine."""
-    import pyorbbecsdk as ob
+    """Which stream setups deliver depth (and colour) on this machine, and at what rate."""
     for opt in OrbbecSource.LADDER:
-        name = "depth" + (" + colour" if opt["color"] else "") + (" (aligned)" if opt["align"] else "") + \
-            (" + IMU" if opt["imu"] else "")
+        name = "depth" + (" + colour" if opt["color"] else "") + (" + IMU" if opt["imu"] else "")
         try:
-            src = OrbbecSource.__new__(OrbbecSource)
-            src.ob, src.size, src.downsample, src.playback, src.record = ob, (848, 480, 30), 4, "", ""
-            src.record_dev, src.intr_full, src.ladder, src.step = None, None, [opt], 0
-            src.last_accel, src.last_gyro, src.t0 = np.array([0.0, -9.81, 0.0]), np.zeros(3), time.monotonic()
+            src = OrbbecSource(ladder=[opt], verbose=False)
             src.NO_DEPTH_S = 1e9
-            src._open()
-            n = nd = nc = 0
+            n = nd = 0
             t = time.monotonic()
             while time.monotonic() - t < seconds:
                 f = src.read()
                 n += 1
                 nd += f.depth is not None
-                nc += f.rgb is not None
+            rgb = src.latest_rgb()
             src.close()
-            print(f"  {name:32s} depth {nd}/{n}  colour {nc}/{n}   accel {np.round(src.last_accel, 1)}")
+            print(f"  {name:24s} depth {nd / seconds:5.1f} fps   colour {'yes ' + str(rgb.shape) if rgb is not None else 'no'}"
+                  f"   accel {np.round(src.last_accel, 1)}")
         except Exception as e:  # noqa: BLE001
-            print(f"  {name:32s} ERROR {type(e).__name__}: {e}")
+            print(f"  {name:24s} ERROR {type(e).__name__}: {e}")
         time.sleep(1.0)
 
 

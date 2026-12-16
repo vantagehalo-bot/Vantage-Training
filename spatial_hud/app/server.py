@@ -133,6 +133,7 @@ def make_handler(engine: Engine, fixed_mode: str = ""):
             last = b""
             try:
                 while True:
+                    t_frame = time.perf_counter()
                     try:
                         jpg = last = engine.jpeg(view)
                     except Exception:  # noqa: BLE001 - keep the stream alive; resend the last picture
@@ -142,7 +143,7 @@ def make_handler(engine: Engine, fixed_mode: str = ""):
                     self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " +
                                      str(len(jpg)).encode() + b"\r\n\r\n" + jpg + b"\r\n")
                     self.wfile.flush()
-                    time.sleep(1.0 / 12)
+                    time.sleep(max(0.005, 1.0 / 20 - (time.perf_counter() - t_frame)))
             except (BrokenPipeError, ConnectionResetError, OSError):
                 return
 

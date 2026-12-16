@@ -245,6 +245,7 @@ function render() {
   if (!S) return;
   $("err").style.display = S.error ? "block" : "none"; $("err").textContent = S.error || "";
   $("pause").textContent = S.paused ? "Play" : "Pause";
+  $("v-depth").classList.toggle("on", S.view !== "rgb"); $("v-rgb").classList.toggle("on", S.view === "rgb");
   $("auto").classList.toggle("on", !!(S.sim && S.sim.autopilot));
   $("auto").style.display = S.kind === "sim" ? "" : "none";
   $("restart").style.display = S.kind === "sim" ? "" : "none";
