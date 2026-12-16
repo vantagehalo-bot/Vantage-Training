@@ -77,6 +77,11 @@ def _worker_main(cfg: VLMConfig, req_q: "mp.Queue", res_q: "mp.Queue", shm_name:
     client = make_client(cfg.backend, cfg.model, cfg.endpoint, cfg.timeout_s)
     frame = SharedFrame(shape, np.uint8, name=shm_name, create=False) if shm_name else None
     rng = np.random.default_rng(7)
+    import signal
+    try:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)      # Ctrl+C is the parent's to handle; it stops us
+    except Exception:
+        pass
     try:
         while True:
             req = req_q.get()

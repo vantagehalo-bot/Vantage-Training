@@ -169,41 +169,86 @@ class SpatialRenderer:
         return out.astype(np.float32)
 
 
-def pick_output(name: str = ""):
-    """sounddevice output index whose name contains `name` (e.g. "shokz", "openrun"), else the default.
-    On Windows a Bluetooth headset shows twice: prefer the stereo 'Headphones' over 'Hands-Free'."""
+HOST_PREF = ("windows directsound", "mme", "windows wasapi", "core audio", "alsa", "pulseaudio")
+
+
+def output_candidates(name: str = ""):
+    """Output devices to try, best first: those whose name contains `name` (e.g. "shokz"), else the
+    default. Windows lists each device once per host API and a Bluetooth headset twice
+    ('Headphones' stereo and 'Hands-Free'); prefer stereo, then DirectSound / MME."""
     import sounddevice as sd
     want = (name or os.environ.get("VANTAGE_AUDIO_DEVICE", "")).lower()
+    apis = [a["name"].lower() for a in sd.query_hostapis()] if hasattr(sd, "query_hostapis") else []
     devs = [(i, d) for i, d in enumerate(sd.query_devices()) if d["max_output_channels"] >= 2]
+
+    def rank(x):
+        d = x[1]
+        n = d["name"].lower()
+        api = apis[d["hostapi"]] if apis and "hostapi" in d else ""
+        return ("hands-free" in n or "headset" in n, HOST_PREF.index(api) if api in HOST_PREF else 9)
+
     if want:
-        hits = [(i, d) for i, d in devs if want in d["name"].lower()]
-        hits.sort(key=lambda x: ("hands-free" in x[1]["name"].lower(), "headset" in x[1]["name"].lower()))
+        hits = sorted([x for x in devs if want in x[1]["name"].lower()], key=rank)
         if hits:
-            return hits[0][0], hits[0][1]["name"]
-        print(f"[audio] no output device matching {want!r}; using the default. Devices:")
-        for i, d in devs:
-            print(f"    {d['name']}")
-    i = sd.default.device[1]
-    return None, (sd.query_devices(i)["name"] if i is not None and i >= 0 else "default")
+            return [(i, d["name"], d.get("default_samplerate")) for i, d in hits]
+        print(f"[audio] no output device matching {want!r}; using the default. Outputs:")
+        for n in dict.fromkeys(d["name"] for _, d in devs):
+            print(f"    {n}")
+    return [(None, "default output", None)]
 
 
 class LivePlayer:
     """Non-blocking live output: the reflex loop pushes blocks, a sounddevice callback plays them.
-    (A blocking write would stall the loop whenever a Bluetooth device's buffer is full.)"""
+    (A blocking write would stall the loop whenever a Bluetooth device's buffer is full.)
+    Blocks are resampled to whatever rate the device accepts (Bluetooth on Windows refuses 24 kHz)."""
 
     def __init__(self, sample_rate: int, device: str = "", max_s: float = 0.6):
         import collections
         import threading
         import sounddevice as sd
+        self.sr_in = sample_rate
         self.buf = collections.deque()
         self.have = 0
-        self.max = int(max_s * sample_rate)
         self.lock = threading.Lock()
-        idx, self.name = pick_output(device)
-        self.stream = sd.OutputStream(samplerate=sample_rate, channels=2, dtype="float32", device=idx,
-                                      latency="high", callback=self._cb)
-        self.stream.start()
-        print(f"[audio] playing on: {self.name}", flush=True)
+        self.stream = None
+        errors = []
+        for idx, name, dev_sr in output_candidates(device):
+            for sr in dict.fromkeys(r for r in (dev_sr and int(dev_sr), 48000, 44100, sample_rate) if r):
+                for latency in ("high", None):
+                    try:
+                        kw = dict(samplerate=sr, channels=2, dtype="float32", device=idx, callback=self._cb)
+                        if latency:
+                            kw["latency"] = latency
+                        st = sd.OutputStream(**kw)
+                        st.start()
+                    except Exception as e:  # noqa: BLE001 - try the next combination
+                        errors.append(f"{name} @ {sr} Hz: {e}")
+                        continue
+                    self.stream, self.name, self.sr_out = st, name, sr
+                    break
+                if self.stream:
+                    break
+            if self.stream:
+                break
+        if self.stream is None:
+            raise RuntimeError("no output worked: " + "; ".join(errors[-3:]))
+        self.max = int(max_s * self.sr_out)
+        self._phase = 0.0
+        self._prev = np.zeros(2, np.float32)
+        print(f"[audio] playing on: {self.name} ({self.sr_out} Hz)", flush=True)
+
+    def _resample(self, x: np.ndarray) -> np.ndarray:
+        if self.sr_out == self.sr_in or len(x) == 0:
+            return x
+        step = self.sr_in / self.sr_out                     # input samples per output sample
+        src = np.vstack([self._prev[None, :], x])           # carry one sample so blocks join smoothly
+        pos = np.arange(self._phase, len(x), step)
+        out = np.empty((len(pos), 2), np.float32)
+        for ch in range(2):
+            out[:, ch] = np.interp(pos, np.arange(len(src)), src[:, ch])
+        self._phase = pos[-1] + step - len(x) if len(pos) else self._phase - len(x)
+        self._prev = x[-1].astype(np.float32)
+        return out
 
     def _cb(self, out, frames, _time, _status) -> None:
         out.fill(0)
@@ -221,9 +266,10 @@ class LivePlayer:
             self.have -= n
 
     def write(self, block: np.ndarray) -> None:
+        b = self._resample(np.asarray(block, np.float32))
         with self.lock:
-            self.buf.append(np.asarray(block, np.float32))
-            self.have += len(block)
+            self.buf.append(b)
+            self.have += len(b)
             while self.have > self.max and len(self.buf) > 1:     # fell behind: drop the oldest, stay live
                 self.have -= len(self.buf.popleft())
 

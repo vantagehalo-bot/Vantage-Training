@@ -198,9 +198,10 @@ def main(argv=None) -> int:
 
     if args.list_audio:
         import sounddevice as sd
-        for i, d in enumerate(sd.query_devices()):
-            if d["max_output_channels"] >= 2:
-                print(f"{i:3d}  {d['name']}")
+        names = [d["name"] for d in sd.query_devices() if d["max_output_channels"] >= 2]
+        for n in dict.fromkeys(names):
+            print(f"  {n}")
+        print('use a word from the name: --audio-device shokz')
         return 0
     if args.list_scenarios:
         from .sim.scenarios import SCENARIOS
