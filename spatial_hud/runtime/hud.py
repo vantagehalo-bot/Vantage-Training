@@ -37,8 +37,10 @@ class SpatialHUD:
         self.tracker = Tracker(c.ttc)
         self.free = FreeSpaceFinder()
         self.gov = Governor(c.governor, c.ttc)
+        self.gov.tts_wpm = c.audio.tts_wpm
         self.gate = VLMGate(c.vlm, c.grid.az_edges_deg)
         self.renderer = SpatialRenderer(c.audio, c.governor.max_concurrent_sounds) if render_audio else None
+        self.gov.voice = self.renderer       # speech starts once its audio is synthesised
         self.vlm = vlm
         #: heading of the user's destination relative to the head (deg, + = right), e.g. from a
         #: navigation app. 0 = "keep going the way I'm facing".

@@ -2,115 +2,176 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Vantage · Wearer</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#07090d">
+<title>Vantage</title>
 <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
-<div class="wearer">
-  <div class="top">
-    <div class="brand"><span class="logo"></span>Vantage</div>
-    <div class="spacer"></div>
-    <button class="btn" id="sound" aria-pressed="false">Sound off</button>
-    <a class="btn" href="/test">Test mode</a>
-  </div>
+<nav class="topbar">
+  <a class="brand" href="/"><span class="logo"></span>Vantage</a>
+  <div class="tabs" role="tablist" aria-label="Mode"><a class="on" href="/wearer" aria-current="page" data-mode="wearer">Wearer</a><a href="/test" data-mode="test">Test</a></div>
+  <div class="spacer"></div>
+  <span class="pill" id="pill"><i></i><span id="pill-t">Starting</span></span>
+</nav>
 
-  <main>
-    <section class="status" aria-live="polite">
-      <div class="say" id="status">Starting…</div>
-      <div class="sub" id="sub"></div>
-    </section>
-    <section class="convo" id="convo" aria-label="Conversation" aria-live="polite"></section>
-  </main>
-
-  <section class="talk">
-    <button class="big" id="talk" aria-label="Hold to talk to Vantage"></button>
-    <div class="hint" id="hint">Hold to talk, or hold the space bar</div>
-    <form class="composer" id="form" autocomplete="off">
-      <input id="text" placeholder="…or type a question" aria-label="Type a question">
-      <button class="btn primary" type="submit">Send</button>
-    </form>
-    <div class="suggest" id="suggest"></div>
+<main class="wearer">
+  <section class="stage" aria-live="polite">
+    <div class="orb-wrap" id="orb"><span class="ring"></span><span class="ring"></span><span class="ring"></span><div class="orb"></div></div>
+    <div class="say" id="status">Starting…</div>
+    <div class="sub" id="sub"></div>
+    <div class="captions" id="captions" aria-label="Conversation"></div>
   </section>
+
+  <section class="dock">
+    <form class="typebox" id="typebox" autocomplete="off">
+      <div class="composer">
+        <input id="text" placeholder="Type to Vantage…" aria-label="Type to Vantage">
+        <button class="mic" type="submit" aria-label="Send" id="send"></button>
+      </div>
+      <div class="suggest" id="suggest"></div>
+    </form>
+    <div class="hint" id="hint">Say <b>“Vantage”</b>, then ask anything, or just talk.</div>
+    <div class="controls">
+      <button class="round" id="sound" aria-pressed="false" aria-label="Sound"></button>
+      <button class="round big" id="mic" aria-pressed="false" aria-label="Hands-free listening"></button>
+      <button class="round" id="kb" aria-pressed="false" aria-label="Type instead"></button>
+    </div>
+  </section>
+</main>
+
+<div class="gate" id="gate" role="button" tabindex="0" aria-label="Tap anywhere to begin">
+  <div>
+    <div class="orb-wrap listening" style="--orb:180px;margin:0 auto"><span class="ring"></span><span class="ring"></span><span class="ring"></span><div class="orb"></div></div>
+    <h1>Hello, I'm Vantage.</h1>
+    <p>Tap anywhere to begin. After that, everything works by voice.</p>
+  </div>
 </div>
 
 <script src="/static/common.js"></script>
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
-const talkBtn = $("talk");
-talkBtn.innerHTML = MIC_SVG;
-let interim = "";
+let S = null, interim = "";
+const HERE = "wearer";
 
-const listener = new Listener((on) => {
-  $("sound").textContent = on ? "Sound on" : "Sound off";
-  $("sound").classList.toggle("on", on);
-  $("sound").setAttribute("aria-pressed", on);
-});
+// tabs: tell the engine which view is in front, then go there
+for (const a of document.querySelectorAll(".tabs a")) a.onclick = (e) => { e.preventDefault(); control("mode", a.dataset.mode).finally(() => { location.href = a.href; }); };
+const ready = control("mode", HERE).catch(() => {});
+
+// ------------------------------------------------------------------ audio + voice
+const listener = new Listener((on) => { $("sound").innerHTML = on ? ICONS.sound : ICONS.soundOff; $("sound").classList.toggle("on", on); $("sound").setAttribute("aria-pressed", on); });
+listener.onState(false);
 $("sound").onclick = () => listener.toggle();
 
-async function ask(text) {
-  if (!text.trim()) return;
-  listener.start();                  // the answer is spoken by the device: make sure we can hear it
-  interim = "";
-  await api("/api/say", { text });
-  refresh();
-}
-
-const ptt = new PushToTalk({
-  onText: ask,
-  onLive: (live, s) => { talkBtn.classList.toggle("live", live); interim = s; $("hint").textContent = live ? "Listening…" : "Hold to talk, or hold the space bar"; refresh(); },
-  onError: (e) => { $("hint").textContent = `Microphone: ${e}. Type instead.`; },
+const hands = new HandsFree({
+  onState: () => { setMic(); render(); },
+  onInterim: (t) => { interim = t; renderCaptions(); },
+  onReply: () => tick(),
 });
-if (!ptt.supported) {
-  $("hint").textContent = window.isSecureContext ? "Voice input needs Chrome or Edge. Type below instead."
-    : "Voice input needs localhost or https. Type below instead.";
+function setMic() {
+  const on = hands.enabled;
+  $("mic").innerHTML = on ? ICONS.mic : ICONS.micOff;
+  $("mic").classList.toggle("on", on); $("mic").setAttribute("aria-pressed", on);
+  $("mic").classList.toggle("hot", hands.state === "hearing");
 }
-const down = (e) => { e.preventDefault(); listener.start(); ptt.supported ? ptt.down() : $("text").focus(); };
-const up = (e) => { e.preventDefault(); ptt.up(); };
-talkBtn.addEventListener("pointerdown", down);
-talkBtn.addEventListener("pointerup", up);
-talkBtn.addEventListener("pointerleave", up);
-window.addEventListener("keydown", (e) => { if (e.code === "Space" && e.target.tagName !== "INPUT" && !e.repeat) down(e); });
-window.addEventListener("keyup", (e) => { if (e.code === "Space" && e.target.tagName !== "INPUT") up(e); });
-$("form").onsubmit = (e) => { e.preventDefault(); const t = $("text").value; $("text").value = ""; ask(t); };
+setMic();
+$("mic").onclick = () => { hands.toggle(); if (!hands.supported) openTyping(true); setMic(); };
 
-for (const s of ["What's ahead?", "Is it clear?", "Which way?", "How busy is it?", "Any stairs?", "Where's the door?", "Quiet mode"]) {
-  const b = document.createElement("button");
-  b.textContent = s; b.onclick = () => ask(s);
-  $("suggest").appendChild(b);
+function openTyping(open) {
+  $("typebox").classList.toggle("open", open); $("kb").classList.toggle("on", open); $("kb").setAttribute("aria-pressed", open);
+  if (open) $("text").focus();
 }
-
-function statusLine(s) {
-  if (s.error) return ["Something went wrong", s.error];
-  if (s.sensor_ok === false) return ["Camera lost", "Stop and use your cane until it's back."];
-  const cues = s.cues || [];
-  const top = cues.find((c) => c.kind !== "speech");
-  if (top) {
-    const head = { stop: "Stop", drop: "Drop-off", head: "Head height", caution: "Careful", soft: "Heads up", beacon: "Path", sensor: "Camera lost" }[top.kind] || top.name;
-    const where = top.kind === "beacon" ? `go ${sideWords(top.az)}` : `${sideWords(top.az)}${top.dist != null ? ", " + top.dist.toFixed(1) + " m" : ""}`;
-    return [`${head}: ${where}`, s.quiet ? "Quiet mode" : ""];
-  }
-  const dens = s.free ? s.free.density : 0;
-  const crowd = ["Quiet around you", "A few people around", "Busy", "Very crowded"][dens];
-  const ahead = s.free && s.free.ahead != null ? Math.min(6, s.free.ahead) : 6;
-  const head = ahead < 1.5 ? "Something just ahead" : dens >= 2 ? "Busy: go slowly" : "Path clear";
-  return [head, [crowd, `${ahead.toFixed(0)} m clear ahead`, s.quiet ? "quiet mode" : ""].filter(Boolean).join(" · ")];
+$("kb").innerHTML = ICONS.keyboard; $("send").innerHTML = ICONS.send;
+$("kb").onclick = () => openTyping(!$("typebox").classList.contains("open"));
+async function ask(text) { if (!text.trim()) return; listener.start(); await api("/api/say", { text }); tick(); }
+$("typebox").onsubmit = (e) => { e.preventDefault(); const t = $("text").value; $("text").value = ""; ask(t); };
+for (const s of ["What's ahead?", "Is it clear?", "Which way?", "Where's the door?", "I feel a bit low", "Help me breathe", "Rest mode", "Help"]) {
+  const b = document.createElement("button"); b.type = "button"; b.textContent = s; b.onclick = () => ask(s); $("suggest").appendChild(b);
 }
 
-let last = null;
-async function refresh() {
+// tap anywhere to begin: unlocks audio and the microphone (browsers need one gesture)
+function begin() {
+  $("gate").classList.add("gone");
+  listener.start();
+  if (!hands.enable()) openTyping(true);
+  setMic();
+}
+$("gate").addEventListener("click", begin);
+$("gate").addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") begin(); });
+
+// ------------------------------------------------------------------ view
+function statusLine() {
+  if (!S || S.t == null) return ["Starting…", ""];
+  if (S.sensor_ok === false) return ["I can't see right now", "Please use your cane, and pause if unsure."];
+  const sm = S.summary || {};
+  const near = (sm.nearest_obstacles || [])[0];
+  if (S.alert === "stop") return ["Wait a moment", near ? `Something close, ${near.where}.` : "Something is very close."];
+  if (S.alert === "drop") return ["Gently now", sm.drop_off ? `A drop-off ${sm.drop_off.where}, about ${sm.drop_off.m} m.` : "There's a drop-off ahead."];
+  if (S.alert === "head") return ["Mind your head", near ? `Something at head height, ${near.where}.` : ""];
+  if (S.breathing) return ["Breathe with me", "In slowly… and out."];
+  if (S.asleep) return ["Resting quietly", "Say “Vantage” when you need me."];
+  if (S.rest) return ["Taking a break", "I'll only speak up if something is very close."];
+  const clear = sm.clear_ahead_m, dens = S.free ? S.free.density : 0;
+  if (clear != null && clear < 1.5) return ["Something just ahead", `${near ? near.where[0].toUpperCase() + near.where.slice(1) + ". " : ""}Take your time.`];
+  const sub = clear == null ? "Open space ahead" : `About ${Math.round(clear)} m clear ahead`;
+  return [["Path is clear", "A few people around", "It's busy, take it slowly", "Very crowded, go gently"][dens] || "Path is clear", sub];
+}
+
+function renderCaptions() {
+  const chat = (S && S.chat || []).filter((m) => !m.text.startsWith("("));
+  const last = chat.slice(-3);
+  const key = JSON.stringify(last.map((m) => m.t + m.text)) + interim;
+  const el = $("captions");
+  if (el.dataset.key === key) return;
+  el.dataset.key = key;
+  el.innerHTML = last.map((m, i) => {
+    const old = i < last.length - 2 ? " old" : "";
+    if (m.text === "…") return `<div class="cap${old}"><span class="msg typing" style="display:inline-flex;background:none;border:0;padding:0"><i></i><i></i><i></i></span></div>`;
+    return `<div class="cap ${m.who === "user" ? "user" : ""}${old}">${esc(m.text)}</div>`;
+  }).join("") + (interim ? `<div class="cap user" style="opacity:.6">${esc(interim)}…</div>` : "");
+}
+
+function render() {
+  if (!S) return;
+  const [say, sub] = statusLine();
+  if ($("status").textContent !== say) $("status").textContent = say;
+  if ($("sub").textContent !== sub) $("sub").textContent = sub;
+  const orb = $("orb");
+  orb.classList.toggle("alert", ["stop", "drop", "head"].includes(S.alert));
+  orb.classList.toggle("asleep", !!S.asleep);
+  orb.classList.toggle("breathing", !!S.breathing);
+  const micOn = hands.enabled || !!S.mic;
+  orb.classList.toggle("listening", micOn && !S.asleep && !S.speaking && (S.listening || hands.state === "hearing"));
+  orb.classList.toggle("hearing", hands.state === "hearing");
+  // pill: what Vantage is doing, at a glance
+  let pill = "Ready", cls = "";
+  if (S.speaking) { pill = "Speaking"; cls = "live"; }
+  else if (hands.state === "hearing") { pill = "Hearing you"; cls = "live"; }
+  else if (S.asleep) { pill = "Asleep"; cls = "sleep"; }
+  else if (S.listening && micOn) { pill = "Listening"; cls = "live"; }
+  else if (hands.enabled) { pill = "Say “Vantage”"; }
+  else if (S.mic) { pill = "Mic on device"; cls = "live"; }
+  else if (hands.state === "blocked") { pill = "Mic blocked"; cls = "warn"; }
+  $("pill-t").textContent = pill; $("pill").className = "pill " + cls;
+  $("hint").innerHTML = S.asleep ? "Say <b>“Vantage”</b> to wake me." : hands.enabled || S.mic
+    ? (S.listening ? "I'm listening, go ahead." : "Say <b>“Vantage”</b>, then ask anything, or just talk.")
+    : hands.supported ? "Tap the microphone to talk hands-free." : "Hands-free voice needs Chrome or Edge here. On the Halo it is always on.";
+  renderCaptions();
+}
+
+// the orb follows the voice
+(function loop() { $("orb").style.setProperty("--lvl", listener.level().toFixed(3)); requestAnimationFrame(loop); })();
+
+async function tick() {
   try {
-    const s = await api("/api/state");
-    last = s;
-    const [a, b] = statusLine(s);
-    if ($("status").textContent !== a) $("status").textContent = a;
-    $("sub").textContent = b;
-    renderConvo($("convo"), s.chat || [], interim);
-  } catch (e) { $("status").textContent = "Connecting…"; }
+    S = await api("/api/state");
+    if (S.mode === "test") { location.href = "/test"; return; }
+    render();
+  } catch (e) { /* reconnecting */ }
 }
-setInterval(refresh, 300);
-refresh();
+ready.then(() => { setInterval(tick, 150); tick(); });
+if (new URLSearchParams(location.search).has("nogate")) $("gate").classList.add("gone");
 </script>
 </body>
 </html>

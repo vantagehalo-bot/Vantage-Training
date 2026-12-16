@@ -105,10 +105,10 @@ class GovernorConfig:
     beacon_enable: bool = True
     beacon_dev_deg: float = 10.0     # beacon only when the free path deviates this much
     beacon_clear_m: float = 2.2      # ... or when straight ahead is blocked within this
-    crowd_summary_min_interval_s: float = 12.0
+    crowd_summary_min_interval_s: float = 30.0
     speech_max_words: int = 4
     speech_stale_s: float = 3.0
-    reply_max_words: int = 30        # spoken answers to the wearer's own questions
+    reply_max_words: int = 40        # spoken answers and conversation with the wearer
     reply_stale_s: float = 15.0
     head_alert_m: float = 2.0
     obstacle_alert_m: float = 1.2    # static obstacle directly in corridor
@@ -122,6 +122,8 @@ class AudioConfig:
     head_radius_m: float = 0.0875
     sofa_path: str = ""              # optional KEMAR/CIPIC .sofa file; empty = parametric model
     master_gain: float = 0.6
+    tts_wpm: int = 150               # speaking rate: unhurried ("speak slower / faster" changes it)
+    tts_voice: str = ""              # espeak-ng voice, e.g. "en-gb" or "en-us+f2"; empty = en-us
     # elevation -> pitch band (Hz) for floor / torso / head (pitch-for-height rule)
     band_pitch_hz: Tuple[float, float, float] = (320.0, 640.0, 1280.0)
 

@@ -17,6 +17,7 @@ import numpy as np
 
 from ..assistant.chat import make_chat
 from ..assistant.dialogue import Assistant
+from ..audio_hrtf import tts
 from ..config import HUDConfig
 from ..datatypes import CueKind, Frame, HUDOutput
 from ..runtime.hud import SpatialHUD
@@ -97,7 +98,8 @@ class AudioRing:
 
 class Engine:
     def __init__(self, source: str = "sim:mall_mix", mode: str = "test", vlm: str = "mock", chat: str = "none",
-                 chat_model: str = "", play_audio: bool = False, motors: bool = False, fps: float = 15.0, seed: int = 0):
+                 chat_model: str = "", play_audio: bool = False, motors: bool = False, fps: float = 15.0, seed: int = 0,
+                 region: str = "", listen: str = ""):
         self.source_spec = source
         self.mode = mode
         self.vlm_backend = vlm
@@ -120,6 +122,10 @@ class Engine:
         self.cue_log: Deque[dict] = deque(maxlen=60)
         self._prev_keys: set = set()
         self.error = ""
+        self.region = region
+        self.listen_model = listen          # Vosk model folder: hands-free microphone on this machine
+        self.listener = None
+        self.listen_error = ""
         self._build(source)
 
     # ------------------------------------------------------------------ setup
@@ -143,14 +149,32 @@ class Engine:
             vlm = None   # ProcessVLM is created on the first frame, once the colour size is known
         self.source_spec = source
         self.hud = SpatialHUD(cfg, vlm=vlm, render_audio=True)
-        prev_log = self.assistant.log[-20:] if hasattr(self, "assistant") else []
-        self.assistant = Assistant(self.hud, chat=make_chat(self.chat_backend, self.chat_model))
-        self.assistant.log = list(prev_log)
+        prev = getattr(self, "assistant", None)
+        self.assistant = Assistant(self.hud, chat=make_chat(self.chat_backend, self.chat_model), region=self.region,
+                                   hooks={"mode": self._set_mode})
+        if prev is not None:          # the conversation (and how the wearer feels) survives a scenario switch
+            self.assistant.log = prev.log[-40:]
+            self.assistant.companion = prev.companion
+            self.assistant.companion.say = self.assistant._say
+            self.assistant.asleep = prev.asleep
+            self.hud.gov.quiet, self.hud.gov.whispers = prev.hud.gov.quiet, prev.hud.gov.whispers
+            self.cfg.audio.tts_wpm = self.hud.gov.tts_wpm = prev.hud.cfg.audio.tts_wpm
+            self.cfg.audio.master_gain = prev.hud.cfg.audio.master_gain
         self.audio = getattr(self, "audio", None) or AudioRing(cfg.audio.sample_rate)
         self.t0 = time.monotonic()
         self.cue_log.clear()
 
+    def _set_mode(self, mode: str) -> None:
+        self.mode = "wearer" if mode == "wearer" else "test"
+
     def start(self) -> "Engine":
+        if self.listen_model:
+            from ..assistant.voice_in import VoskListener
+            try:
+                self.listener = VoskListener(self.hear, self.listen_model, wake_word=False).start()
+            except Exception as e:  # noqa: BLE001 - the app still works with the browser mic / typing
+                self.listen_error = f"{type(e).__name__}: {e}"
+                print(f"[voice] microphone unavailable: {self.listen_error}")
         if self.play_audio:
             from ..audio_hrtf.renderer import AudioSink
             self.sink = AudioSink(self.cfg.audio.sample_rate, live=True)
@@ -161,6 +185,8 @@ class Engine:
 
     def stop(self) -> None:
         self.running = False
+        if self.listener is not None:
+            self.listener.stop()
         if self.thread:
             self.thread.join(timeout=2)
         if self.hud.vlm is not None:
@@ -230,7 +256,12 @@ class Engine:
 
     # ------------------------------------------------------------------ controls
     def say(self, text: str) -> str:
+        """Typed text: always answered."""
         return self.assistant.handle(text)
+
+    def hear(self, text: str):
+        """Hands-free speech: wake word / follow-up / barge-in rules. None = not meant for Vantage."""
+        return self.assistant.hear(text)
 
     def control(self, action: str, value=None) -> dict:
         with self.lock:
@@ -285,8 +316,12 @@ class Engine:
             s: Dict = {"mode": self.mode, "source": self.source_spec, "kind": self.kind, "paused": self.paused,
                        "fps": round(self.fps_meas, 1), "error": self.error, "quiet": self.hud.gov.quiet,
                        "volume": round(self.cfg.audio.master_gain, 2), "audio_end": self.audio.end,
-                       "speaking": self.hud.gov.is_speaking, "view": self.view,
-                       "chat": a.transcript(30), "chat_backend": self.chat_backend}
+                       "speaking": self.hud.gov.is_speaking or self.hud.gov.reply_pending, "view": self.view,
+                       "chat": a.transcript(30), "chat_backend": self.chat_backend,
+                       "asleep": a.asleep, "listening": a.conversation_open(), "rest": not self.hud.gov.whispers,
+                       "wpm": int(self.cfg.audio.tts_wpm), "voice": tts.backend(),
+                       "mic": "vosk" if self.listener is not None else "", "mic_error": self.listen_error,
+                       "breathing": bool(a.companion.script), "support": a.companion.line_display}
             if out is not None:
                 tel = out.telemetry
                 s.update(
@@ -317,6 +352,8 @@ class Engine:
                     vlm_calls=getattr(self.hud.vlm, "calls", 0),
                     cue_log=list(self.cue_log)[-14:],
                     summary=a.scene_summary(),
+                    alert=next((n for n in ("stop", "drop", "head", "caution") for c in out.cues
+                                if c.kind.name.lower() == n), ""),
                 )
             if self.kind == "sim":
                 s["sim"] = self.src.pose_json()

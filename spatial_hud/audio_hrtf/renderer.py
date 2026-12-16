@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import math
 import wave
+from collections import OrderedDict
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Dict, List, Optional
 
 import numpy as np
@@ -59,6 +61,34 @@ class SpatialRenderer:
         self.speech_buf = np.zeros((0, 2), dtype=np.float32)
         self.limiter = Limiter(cfg.ceiling_dbfs, sr=cfg.sample_rate)
         self.voices_hist: List[int] = []
+        # speech is synthesised off the reflex loop; the governor only starts a sentence once it is ready
+        self._tts_pool: Optional[ThreadPoolExecutor] = None
+        self._tts_jobs: "OrderedDict[tuple, Future]" = OrderedDict()
+
+    # -------------------------------------------------------------- speech synthesis (background)
+    def _tts_key(self, text: str) -> tuple:
+        return (text, self.sr, int(self.cfg.tts_wpm), self.cfg.tts_voice)
+
+    def _job(self, text: str) -> Future:
+        k = self._tts_key(text)
+        f = self._tts_jobs.get(k)
+        if f is None:
+            if self._tts_pool is None:
+                self._tts_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tts")
+            f = self._tts_jobs[k] = self._tts_pool.submit(tts.synth, *k)
+            while len(self._tts_jobs) > 48:
+                self._tts_jobs.popitem(last=False)
+        return f
+
+    def speech_ready(self, text: str) -> bool:
+        """Start synthesising ``text`` if needed; True once its audio is ready."""
+        return self._job(text).done()
+
+    def speech_len(self, text: str) -> Optional[float]:
+        f = self._job(text)
+        if not f.done() or f.exception() is not None:
+            return None
+        return f.result().shape[0] / self.sr
 
     # -------------------------------------------------------------- helpers
     def _pitch(self, cue: Cue) -> float:
@@ -115,13 +145,14 @@ class SpatialRenderer:
 
         # speech: start, continue, or cut (fade 10 ms) when the governor drops it
         if speech is not None and speech.key != self.speech_key:
-            mono = tts.synth(speech.text, self.sr)
+            f = self._tts_jobs.get(self._tts_key(speech.text))
+            mono = f.result() if f is not None and f.done() and f.exception() is None else tts.synth(*self._tts_key(speech.text))
             ir = self.hrtf.get_ir(speech.az_deg, BAND_EL_DEG[max(0, min(2, speech.band))])
             self.speech_buf = np.stack([fftconvolve(mono, ir[0]), fftconvolve(mono, ir[1])], axis=1).astype(np.float32)
             self.speech_buf *= speech.gain * cfg.master_gain
             self.speech_key = speech.key
         elif speech is None and self.speech_key is not None:
-            m = min(self.speech_buf.shape[0], int(0.01 * self.sr))
+            m = min(self.speech_buf.shape[0], int(0.04 * self.sr))
             self.speech_buf = self.speech_buf[:m] * np.linspace(1, 0, m, dtype=np.float32)[:, None]
             self.speech_key = None
         if self.speech_buf.shape[0]:

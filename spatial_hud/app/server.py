@@ -5,7 +5,7 @@
     /wearer      minimal voice-first page: talk to Vantage, hear the answers, nothing else
 
 API: /api/state, /api/world, /api/stream.mjpg, /api/frame.jpg, /api/audio?from=N, /api/scenarios,
-     POST /api/say {"text"}, POST /api/control {"action", "value"}
+     POST /api/say {"text", "voice"}, POST /api/control {"action", "value"}
 """
 
 from __future__ import annotations
@@ -115,8 +115,11 @@ def make_handler(engine: Engine, fixed_mode: str = ""):
             path = urlparse(self.path).path
             body = self._body()
             if path == "/api/say":
-                reply = engine.say(str(body.get("text", ""))[:300])
-                return self._json({"reply": reply})
+                text = str(body.get("text", ""))[:300]
+                if body.get("voice"):               # hands-free microphone: wake word / follow-up rules
+                    reply = engine.hear(text)
+                    return self._json({"reply": reply or "", "ignored": reply is None})
+                return self._json({"reply": engine.say(text), "ignored": False})
             if path == "/api/control":
                 return self._json(engine.control(str(body.get("action", "")), body.get("value")))
             return self._send(404, b"not found", "text/plain")

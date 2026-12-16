@@ -81,7 +81,8 @@ def _app(args) -> int:
     source = args.source if args.source_set else "sim:" + (args.scenario if args.scenario_set else "mall_mix")
     try:
         eng = Engine(source=source, mode=args.mode or "test", vlm=args.vlm, chat=args.chat, chat_model=args.chat_model,
-                     play_audio=args.play, motors=not args.no_motors, fps=args.fps).start()
+                     play_audio=args.play, motors=not args.no_motors, fps=args.fps, region=args.region,
+                     listen=args.vosk_model or os.environ.get("VOSK_MODEL", "")).start()
     except Exception as e:  # noqa: BLE001
         print(f"cannot start source {source!r}: {e}\n(use --source sim:<scenario> until the camera is attached)")
         return 3
@@ -99,14 +100,18 @@ def _wearer_headless(args) -> int:
     from .assistant.voice_in import KeyboardListener, VoskListener
     source = args.source if args.source_set else "sim:" + (args.scenario if args.scenario_set else "mall_mix")
     eng = Engine(source=source, mode="wearer", vlm=args.vlm, chat=args.chat, chat_model=args.chat_model,
-                 play_audio=args.play, motors=not args.no_motors, fps=args.fps).start()
+                 play_audio=args.play, motors=not args.no_motors, fps=args.fps, region=args.region).start()
 
     printed = set()
 
-    def on_text(text: str) -> None:
-        print(f"you> {text}")
+    def on_text(text: str, voice: bool = False) -> None:
         n0 = len(eng.assistant.log)
-        eng.say(text)
+        if voice:
+            if eng.hear(text) is None:
+                return                     # not for Vantage (no wake word, nearby conversation, own voice)
+        else:
+            eng.say(text)
+        print(f"you> {text}")
         for turn in eng.assistant.log[n0:]:
             printed.add(id(turn))
             if turn.who == "vantage" and not turn.text.startswith("("):
@@ -115,7 +120,7 @@ def _wearer_headless(args) -> int:
     listener = None
     if args.vosk_model or os.environ.get("VOSK_MODEL"):
         try:
-            listener = VoskListener(on_text, args.vosk_model, wake_word=True, is_busy=lambda: eng.hud.gov.is_speaking).start()
+            listener = VoskListener(lambda t: on_text(t, voice=True), args.vosk_model, wake_word=False).start()
             print('Listening. Say "Vantage, what\'s ahead?" (Ctrl+C to quit)')
         except Exception as e:  # noqa: BLE001
             print(f"microphone unavailable ({e}); type questions instead")
@@ -170,7 +175,10 @@ def main(argv=None) -> int:
     ap.add_argument("--chat", default="none", choices=["none", "ollama", "gemini", "openai"],
                     help="optional chat model for open questions (built-in answers work offline)")
     ap.add_argument("--chat-model", default="")
-    ap.add_argument("--vosk-model", default="", help="--wearer: offline speech-recognition model folder")
+    ap.add_argument("--vosk-model", default="",
+                    help="offline speech-recognition model folder: hands-free microphone for --wearer and --app")
+    ap.add_argument("--region", default=os.environ.get("VANTAGE_REGION", ""),
+                    help="country code for the crisis line the companion offers (in, us, uk, ie, ca, au)")
     ap.add_argument("--web", action="store_true", help="--wearer: also serve the minimal wearer page")
     argv_list = sys.argv[1:] if argv is None else list(argv)
     args = ap.parse_args(argv_list)

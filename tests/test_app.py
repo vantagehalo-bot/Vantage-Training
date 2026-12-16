@@ -93,14 +93,19 @@ def walk():
 @pytest.mark.parametrize("text,intent", [
     ("Hey Vantage, what's ahead?", "describe"), ("is it clear", "clear"), ("vantage which way should I go", "way"),
     ("how busy is it", "crowd"), ("any stairs?", "drops"), ("where's the exit", "find"), ("help", "help"),
-    ("quiet mode", "quiet"), ("normal mode", "normal"), ("louder", "volume"), ("repeat", "repeat"),
-    ("what time is it", "time"), ("thanks", "thanks"), ("tell me a joke", "unknown"),
+    ("quiet mode", "quiet"), ("normal mode", "resume"), ("louder", "volume"), ("repeat", "repeat"),
+    ("what time is it", "time"), ("thanks", "thanks"), ("purple spaghetti telescope", "unknown"),
+    ("rest mode", "rest"), ("let's go", "resume"), ("speak slower", "rate"), ("talk faster", "rate"),
+    ("what's the date", "time"), ("I need help", "help"), ("tell me a joke", "joke"), ("how are you", "smalltalk"),
+    ("I feel so left out", "feel:lonely"), ("I'm feeling really down today", "feel:low"),
+    ("I'm scared", "feel:anxious"), ("I'm so tired", "feel:tired"), ("I'm bored", "feel:bored"),
 ])
 def test_intents(walk, text, intent):
     a, _ = walk
     reply = a.handle(text)
     assert reply and a.log[-1].intent == intent
-    assert len(reply.split()) <= 30
+    assert len(reply.split()) <= 40
+    a.companion.s.offer = ""
 
 
 def test_stop_and_wake_word_only(walk):
@@ -222,3 +227,167 @@ def test_expo_demo_has_no_claude_voice():
     from pathlib import Path
     src = (Path(__file__).resolve().parents[1] / "vision" / "demo_app.py").read_text()
     assert "claude" not in src.lower() and "anthropic" not in src.lower()
+
+
+# ----------------------------------------------------------------------------- companion + hands-free voice
+
+class FakeClock:
+    def __init__(self):
+        self.now = 1_000_000.0
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture()
+def talk():
+    """A fresh assistant on a quiet corridor, with a controllable clock."""
+    cfg = HUDConfig()
+    cfg.camera.fps = 15
+    src = SimSource("empty_corridor", cfg)
+    hud = SpatialHUD(cfg, vlm=None, render_audio=False)
+    clock = FakeClock()
+    a = Assistant(hud, clock=clock, region="in")
+    for _ in range(20):
+        f = src.read()
+        a.observe(hud.process(f))
+    return a, hud, clock
+
+
+def test_crisis_is_answered_with_care_and_a_line(talk):
+    a, hud, clock = talk
+    r = a.handle("honestly I don't want to be alive anymore")
+    assert a.log[-1].intent == "crisis" and "14416" in r.replace(" ", "")
+    assert "you matter" in r.lower()
+    # it stays with the person, and repeats the number on request
+    r2 = a.handle("I don't know")
+    assert a.log[-1].intent == "crisis"
+    r3 = a.handle("yes")
+    assert "14416" in r3.replace(" ", "")
+
+
+def test_crisis_gets_through_while_vantage_is_talking(talk):
+    a, hud, clock = talk
+    a.handle("what's ahead")
+    hud.gov.step(0.0, [], [], None, True)          # starts speaking the answer
+    assert hud.gov.is_speaking
+    assert a.hear("what's the weather like") is None          # ignored: Vantage is talking
+    assert a.hear("I want to end it all") is not None         # never ignored
+    assert a.log[-1].intent == "crisis"
+
+
+def test_no_crisis_false_alarms(talk):
+    a, hud, clock = talk
+    for q in ["this battery is killing me", "I'm dying to get a coffee", "end of the corridor?", "stop"]:
+        a.handle(q)
+        assert all(t.intent != "crisis" for t in a.log), q
+
+
+def test_feelings_then_listening(talk):
+    a, hud, clock = talk
+    r = a.handle("I feel so left out at work")
+    assert a.log[-1].intent == "feel:lonely" and ("?" in r or "listening" in r.lower())
+    clock.now += 20
+    # no wake word needed while the conversation is going on, even after the follow-up window
+    assert a.hear("they went to lunch without me again") is not None
+    assert a.log[-1].intent == "listen"
+    for _ in range(3):
+        clock.now += 20
+        a.hear("it just keeps happening")
+    assert any("someone you trust" in t.text for t in a.log), "gently suggests a real person after a few turns"
+
+
+def test_breathing_exercise_is_paced(talk):
+    a, hud, clock = talk
+    a.handle("I'm feeling really anxious")
+    assert a.companion.s.offer == "breathe"
+    r = a.handle("yes please")
+    assert a.log[-1].intent == "breathe" and "breathe in" in r.lower()
+    for _ in range(40):
+        clock.now += 1.0
+        a.companion.tick(speaking=False)
+    said = sum(1 for t in a.log if t.intent == "breathe")
+    assert said == 7 and a.log[-1].text.startswith("Well done")
+
+
+def test_name_and_small_talk(talk):
+    a, hud, clock = talk
+    assert "Priya" in a.handle("my name is priya")
+    assert "Priya" in a.handle("what's my name")
+    assert "not a person" in a.handle("are you a real person")
+    a.handle("tell me a joke")
+    assert a.log[-1].intent == "joke"
+
+
+def test_hands_free_rules(talk):
+    a, hud, clock = talk
+    assert a.hear("did you see the match last night") is None     # nearby talk: ignored
+    assert a.hear("Vantage, is it clear?")                          # wake word
+    clock.now += 4
+    assert a.hear("which way") is not None                          # follow-up window
+    clock.now += 60
+    assert a.hear("which way") is None                              # window closed
+    a.handle("go to sleep")
+    assert a.asleep
+    clock.now += 60
+    assert a.hear("hey vantage") == "Yes?" and not a.asleep
+
+
+def test_voice_commands_change_the_device(talk):
+    a, hud, clock = talk
+    wpm = hud.cfg.audio.tts_wpm
+    a.handle("speak slower")
+    assert hud.cfg.audio.tts_wpm < wpm and hud.gov.tts_wpm == hud.cfg.audio.tts_wpm
+    a.handle("rest mode")
+    assert hud.gov.quiet and not hud.gov.whispers
+    a.handle("let's go")
+    assert not hud.gov.quiet and hud.gov.whispers
+    seen = []
+    a.hooks["mode"] = seen.append
+    a.handle("show the test view")
+    assert seen == ["test"]
+
+
+def test_scene_words_are_not_repeated(talk):
+    g = Governor(GovernorConfig(), TTCConfig())
+    from spatial_hud.datatypes import VLMTag
+    said = []
+    for k in range(0, 300):
+        t = k / 15
+        if k % 30 == 0:
+            g.push_whispers(t, [VLMTag(label="Glass door right", az_deg=20.0)])
+        cues, _ = g.step(t, [], [], None, True)
+        said += [c.text for c in cues if c.kind == CueKind.SPEECH and c.onset_t == t]
+    assert said.count("Glass door right") == 1, said
+
+
+def test_speech_waits_for_synthesis():
+    class SlowVoice:
+        def __init__(self):
+            self.ready = False
+
+        def speech_ready(self, text):
+            return self.ready
+
+        def speech_len(self, text):
+            return 2.0
+
+    g = Governor(GovernorConfig(), TTCConfig())
+    g.voice = SlowVoice()
+    g.push_reply(0.0, "Clear ahead for about 5 metres.")
+    assert not any(c.kind == CueKind.SPEECH for c in g.step(0.0, [], [], None, True)[0])
+    g.voice.ready = True
+    assert any(c.kind == CueKind.SPEECH for c in g.step(0.1, [], [], None, True)[0])
+    assert abs(g.speaking_until - 2.2) < 1e-6
+
+
+def test_voice_endpoint(app):
+    eng, base = app
+    r = _post(base + "/api/say", {"text": "the bus was late again", "voice": True})
+    assert r["ignored"] is True
+    r = _post(base + "/api/say", {"text": "vantage how are you", "voice": True})
+    assert r["ignored"] is False and r["reply"]
+    _, _, body = _get(base + "/api/state")
+    s = json.loads(body)
+    for k in ("asleep", "listening", "rest", "wpm", "voice", "breathing", "support"):
+        assert k in s

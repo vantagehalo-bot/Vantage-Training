@@ -3,78 +3,80 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Vantage · Test mode</title>
+<meta name="theme-color" content="#07090d">
+<title>Vantage · Test</title>
 <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
 <nav class="topbar">
-  <div class="brand"><span class="logo"></span>Vantage</div>
-  <div class="seg" role="tablist" aria-label="Mode"><a href="/wearer">Wearer</a><a class="on" href="/test" aria-current="page">Test</a></div>
+  <a class="brand" href="/"><span class="logo"></span>Vantage</a>
+  <div class="tabs" role="tablist" aria-label="Mode"><a href="/wearer" data-mode="wearer">Wearer</a><a class="on" href="/test" aria-current="page" data-mode="test">Test</a></div>
   <select id="source" aria-label="Source"></select>
-  <button class="btn" id="pause" title="Space">Pause</button>
+  <button class="btn" id="pause" title="P">Pause</button>
   <button class="btn" id="restart">Restart</button>
   <button class="btn on" id="auto" title="Arrow keys / WASD drive by hand">Autopilot</button>
   <div class="spacer"></div>
-  <div class="seg hide-sm" aria-label="View"><button id="v-depth" class="on">Depth</button><button id="v-rgb">Colour</button></div>
-  <button class="btn" id="quiet" aria-pressed="false">Quiet mode</button>
+  <div class="tabs hide-sm" aria-label="View"><button id="v-depth" class="on">Depth</button><button id="v-rgb">Colour</button></div>
+  <button class="btn" id="quiet" aria-pressed="false">Quiet</button>
   <button class="btn" id="sound" aria-pressed="false">Sound off</button>
   <label class="vol hide-sm">Vol <input type="range" id="vol" min="0.1" max="1.6" step="0.05" value="0.6"></label>
 </nav>
 
 <div class="test">
   <div class="col">
-    <div class="video card">
+    <div class="video">
       <img id="cam" alt="Camera view with overlay" src="/api/stream.mjpg">
+      <div class="tag" id="tag" style="left:auto;right:12px"></div>
       <div class="chips" id="chips"></div>
       <div class="err" id="err"></div>
     </div>
     <div class="stats">
-      <div class="stat"><b id="s-reflex">–</b><span>reflex loop (budget 50 ms)</span></div>
-      <div class="stat"><b id="s-fps">–</b><span>frames per second</span></div>
-      <div class="stat"><b id="s-crowd">–</b><span>crowd level</span></div>
-      <div class="stat"><b id="s-sounds">–</b><span>sounds playing (max 2)</span></div>
+      <div class="stat"><b id="s-reflex">–</b><span>reflex loop · budget 50 ms</span><div class="bar"><i id="b-reflex"></i></div></div>
+      <div class="stat"><b id="s-fps">–</b><span>frames per second</span><div class="bar"><i id="b-fps"></i></div></div>
+      <div class="stat"><b id="s-crowd">–</b><span>crowd level</span><div class="bar"><i id="b-crowd"></i></div></div>
+      <div class="stat"><b id="s-sounds">–</b><span>sounds playing · max 2</span><div class="bar"><i id="b-sounds"></i></div></div>
     </div>
     <div class="row2">
       <section class="card">
-        <header><h2>What the wearer hears</h2><span class="muted mono" id="t-now"></span></header>
-        <div class="body"><ul class="log" id="log"></ul></div>
+        <header><h2>Around the head</h2><span class="hint-sm">top view · 6 m</span></header>
+        <div class="body"><canvas id="radar" width="420" height="260" aria-label="Radar of tracked objects"></canvas></div>
       </section>
-      <section class="card">
-        <header><h2>Vibration motors</h2><span class="muted" id="pose"></span></header>
-        <div class="body">
-          <div class="motors" id="motors"></div>
-          <div class="legend" style="margin-top:12px">
-            <span><i style="background:var(--stop)"></i>stop</span><span><i style="background:var(--drop)"></i>drop-off</span>
-            <span><i style="background:var(--head)"></i>head height</span><span><i style="background:var(--caution)"></i>caution</span>
-            <span><i style="background:var(--soft)"></i>early warning</span><span><i style="background:var(--free)"></i>path guide</span>
-            <span><i style="background:var(--speech)"></i>speech</span></div>
-          <p class="muted" style="font-size:12px;margin:10px 0 0">Drive by hand: <span class="kbd">↑</span> <span class="kbd">↓</span> <span class="kbd">←</span> <span class="kbd">→</span>
-            or <span class="kbd">WASD</span> · pause <span class="kbd">P</span> · talk: hold <span class="kbd">T</span></p>
-        </div>
+      <section class="card" id="mapcard">
+        <header><h2 id="map-title">Simulated world</h2><span class="hint-sm num" id="map-sub"></span></header>
+        <div class="body"><canvas id="map" width="420" height="260" aria-label="Map of the simulated scene"></canvas></div>
       </section>
     </div>
-    <section class="card">
-      <header><h2>Talk to Vantage</h2><span class="muted" style="font-size:12px" id="chat-be"></span></header>
-      <div class="body" style="display:grid;gap:10px">
-        <div class="convo" id="convo" style="height:180px"></div>
-        <div class="suggest" id="suggest"></div>
-        <form class="composer" id="form" autocomplete="off">
-          <button class="mic" type="button" id="mic" aria-label="Hold to talk"></button>
-          <input id="text" placeholder="Ask: what's ahead? is it clear? which way?" aria-label="Question">
-          <button class="btn primary" type="submit">Send</button>
-        </form>
-      </div>
-    </section>
   </div>
 
   <div class="col">
     <section class="card">
-      <header><h2>Around the head</h2><span class="muted" style="font-size:12px">top view · 6 m</span></header>
-      <div class="body"><canvas id="radar" width="420" height="300" aria-label="Radar of tracked objects"></canvas></div>
+      <header><h2>Talk to Vantage</h2><div class="voicebar" id="voicebar"></div></header>
+      <div class="body" style="display:grid;gap:12px">
+        <div class="convo" id="convo" style="height:220px"></div>
+        <div class="suggest" id="suggest"></div>
+        <form class="composer" id="form" autocomplete="off">
+          <button class="mic" type="button" id="mic" aria-label="Hands-free listening" aria-pressed="false"></button>
+          <input id="text" placeholder="Type, or say “Vantage…”" aria-label="Message">
+          <button class="mic" type="submit" id="send" aria-label="Send"></button>
+        </form>
+      </div>
     </section>
-    <section class="card" id="mapcard">
-      <header><h2 id="map-title">Simulated world</h2><span class="muted" id="map-sub" style="font-size:12px"></span></header>
-      <div class="body"><canvas id="map" width="420" height="300" aria-label="Map of the simulated scene"></canvas></div>
+    <section class="card">
+      <header><h2>What the wearer hears</h2><span class="muted mono num" id="t-now" style="font-size:12px"></span></header>
+      <div class="body"><ul class="log" id="log"></ul></div>
+    </section>
+    <section class="card">
+      <header><h2>Vibration motors</h2><span class="pill" id="pose" style="height:24px"></span></header>
+      <div class="body">
+        <div class="motors" id="motors"></div>
+        <div class="legend" style="margin-top:16px">
+          <span><i style="background:var(--stop)"></i>stop</span><span><i style="background:var(--drop)"></i>drop-off</span>
+          <span><i style="background:var(--head)"></i>head height</span><span><i style="background:var(--caution)"></i>caution</span>
+          <span><i style="background:var(--soft)"></i>early warning</span><span><i style="background:var(--free)"></i>path guide</span>
+          <span><i style="background:var(--speech)"></i>speech</span></div>
+        <p class="hint-sm" style="margin:14px 0 0">Drive <span class="kbd">↑</span> <span class="kbd">↓</span> <span class="kbd">←</span> <span class="kbd">→</span>
+          or <span class="kbd">WASD</span> · pause <span class="kbd">P</span> · hold <span class="kbd">T</span> to talk</p>
+      </div>
     </section>
   </div>
 </div>
@@ -84,6 +86,9 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 let S = null, world = null, worldName = "", interim = "";
+const HERE = "test";
+for (const a of document.querySelectorAll(".tabs a")) a.onclick = (e) => { e.preventDefault(); control("mode", a.dataset.mode).finally(() => { location.href = a.href; }); };
+const ready = control("mode", HERE).catch(() => {});
 
 // ------------------------------------------------------------------ controls
 const listener = new Listener((on) => { $("sound").textContent = on ? "Sound on" : "Sound off"; $("sound").classList.toggle("on", on); $("sound").setAttribute("aria-pressed", on); });
@@ -119,7 +124,7 @@ window.addEventListener("keydown", (e) => {
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
   if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "w", "a", "s", "d"].includes(k)) { e.preventDefault(); if (!keys.has(k)) { keys.add(k); sendDrive(); } }
   else if (k === "p" && !e.repeat) control("pause");
-  else if (k === "t" && !e.repeat) talkDown(e);
+  else if (k === "t" && !e.repeat) { e.preventDefault(); ptt.supported ? ptt.down() : $("text").focus(); }
 });
 window.addEventListener("keyup", (e) => {
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
@@ -127,24 +132,27 @@ window.addEventListener("keyup", (e) => {
   if (k === "t") ptt.up();
 });
 
-// ------------------------------------------------------------------ chat
-$("mic").innerHTML = MIC_SVG;
-async function ask(text) { if (!text.trim()) return; interim = ""; await api("/api/say", { text }); }
-const ptt = new PushToTalk({ onText: ask, onLive: (live, s) => { $("mic").classList.toggle("live", live); interim = s; } });
-function talkDown(e) { e.preventDefault(); ptt.supported ? ptt.down() : $("text").focus(); }
-$("mic").addEventListener("pointerdown", talkDown);
-$("mic").addEventListener("pointerup", () => ptt.up());
-$("mic").addEventListener("pointerleave", () => ptt.up());
-if (!ptt.supported) $("mic").title = "Voice input needs Chrome/Edge on localhost or https";
+// ------------------------------------------------------------------ voice + chat
+$("send").innerHTML = ICONS.send;
+async function ask(text) { if (!text.trim()) return; interim = ""; await api("/api/say", { text }); tick(); }
+const ptt = new PushToTalk({ onText: ask, onLive: (live, s) => { $("mic").classList.toggle("hot", live); interim = s; } });
+const hands = new HandsFree({ onState: () => setMic(), onInterim: (t) => { interim = t; }, onReply: () => tick() });
+function setMic() {
+  $("mic").innerHTML = hands.enabled ? ICONS.mic : ICONS.micOff;
+  $("mic").classList.toggle("on", hands.enabled); $("mic").setAttribute("aria-pressed", hands.enabled);
+  $("mic").title = hands.supported ? "Hands-free listening (say “Vantage …”)" : "Voice needs Chrome or Edge on localhost or https";
+}
+setMic();
+$("mic").onclick = () => { listener.start(); if (!hands.toggle() && !hands.supported) $("text").focus(); setMic(); };
 $("form").onsubmit = (e) => { e.preventDefault(); const t = $("text").value; $("text").value = ""; ask(t); };
-for (const s of ["What's ahead?", "Is it clear?", "Which way?", "How busy?", "Any stairs?", "Where's the door?", "Quiet mode", "Help"]) {
-  const b = document.createElement("button"); b.textContent = s; b.onclick = () => ask(s); $("suggest").appendChild(b);
+for (const s of ["What's ahead?", "Is it clear?", "Which way?", "Any stairs?", "Where's the door?", "I feel left out", "Help me breathe", "Rest mode", "Speak slower"]) {
+  const b = document.createElement("button"); b.type = "button"; b.textContent = s; b.onclick = () => ask(s); $("suggest").appendChild(b);
 }
 
 // ------------------------------------------------------------------ drawing helpers
-function fit(cv) {
+function fit(cv, aspect) {
   const dpr = window.devicePixelRatio || 1;
-  const w = cv.clientWidth, h = Math.round(w * 0.68);
+  const w = cv.clientWidth, h = Math.round(w * (aspect || 0.62));
   if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); cv.style.height = h + "px"; }
   const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0);
   return [g, w, h];
@@ -153,42 +161,43 @@ const TIER = (t) => [css("--faint"), css("--soft"), css("--caution"), css("--sto
 
 function drawRadar() {
   const [g, w, h] = fit($("radar"));
-  g.clearRect(0, 0, w, h);
-  const R = 6, cx = w / 2, cy = h - 22, k = (h - 34) / R;
+  g.fillStyle = css("--canvas"); g.fillRect(0, 0, w, h);
+  const R = 6, cx = w / 2, cy = h - 20, k = (h - 32) / R;
   const P = (x, y) => [cx + x * k, cy - y * k];
-  const line = css("--line"), muted = css("--muted");
-  g.font = "11px Inter, sans-serif"; g.fillStyle = muted; g.strokeStyle = line; g.lineWidth = 1;
-  for (const r of [1, 2, 4, 6]) { g.beginPath(); g.arc(cx, cy, r * k, Math.PI, 2 * Math.PI); g.stroke(); g.fillText(r + " m", cx + 4, cy - r * k + 12); }
+  const line = css("--line-strong"), muted = css("--muted");
+  g.font = "11px Inter, system-ui, sans-serif"; g.fillStyle = muted; g.strokeStyle = line; g.lineWidth = 1;
+  for (const r of [1, 2, 4, 6]) { g.beginPath(); g.arc(cx, cy, r * k, Math.PI, 2 * Math.PI); g.stroke(); g.fillText(r + " m", cx + 5, cy - r * k + 13); }
   const ray = (deg, len, style, width) => { const a = deg * Math.PI / 180; g.strokeStyle = style; g.lineWidth = width || 1; g.beginPath(); g.moveTo(cx, cy); g.lineTo(...P(len * Math.sin(a), len * Math.cos(a))); g.stroke(); };
-  for (const e of [-45, -27, -9, 9, 27, 45]) ray(e, R, Math.abs(e) === 45 ? muted : line);
+  for (const e of [-45, -27, -9, 9, 27, 45]) ray(e, R, line);
   if (!S || !S.t) return;
-  // free space polygon
   if (S.free && S.free.headings) {
-    g.fillStyle = css("--free") + "22"; g.beginPath(); g.moveTo(cx, cy);
+    const grad = g.createRadialGradient(cx, cy, 0, cx, cy, R * k);
+    grad.addColorStop(0, css("--free") + "55"); grad.addColorStop(1, css("--free") + "08");
+    g.fillStyle = grad; g.beginPath(); g.moveTo(cx, cy);
     S.free.headings.forEach((d, i) => { const a = d * Math.PI / 180, c = Math.min(R, S.free.clearance[i] ?? R); g.lineTo(...P(c * Math.sin(a), c * Math.cos(a))); });
     g.closePath(); g.fill();
-    ray(S.free.best, Math.min(R, S.free.clear ?? R), css("--free"), 2.5);
+    g.lineCap = "round"; ray(S.free.best, Math.min(R, S.free.clear ?? R), css("--free"), 3); g.lineCap = "butt";
   }
-  // drops
   for (const d of S.drops || []) {
     const a = d.az * Math.PI / 180, x = d.dist * Math.sin(a), y = d.dist * Math.cos(a);
-    g.strokeStyle = css("--drop"); g.lineWidth = 4; g.beginPath();
-    g.moveTo(...P(x - 0.4 * Math.cos(a), y + 0.4 * Math.sin(a))); g.lineTo(...P(x + 0.4 * Math.cos(a), y - 0.4 * Math.sin(a))); g.stroke();
+    g.strokeStyle = css("--drop"); g.lineWidth = 4; g.lineCap = "round"; g.beginPath();
+    g.moveTo(...P(x - 0.4 * Math.cos(a), y + 0.4 * Math.sin(a))); g.lineTo(...P(x + 0.4 * Math.cos(a), y - 0.4 * Math.sin(a))); g.stroke(); g.lineCap = "butt";
   }
-  // tracks
   for (const t of S.tracks || []) {
     const [px, py] = P(t.x, t.y);
-    if (t.structure) { g.fillStyle = muted + "66"; g.fillRect(px - 3, py - 3, 6, 6); continue; }
-    g.fillStyle = TIER(t.tier); g.globalAlpha = t.tier ? 1 : .55;
-    g.beginPath(); g.arc(px, py, Math.max(4, 0.25 * k), 0, 2 * Math.PI); g.fill(); g.globalAlpha = 1;
-    g.strokeStyle = TIER(t.tier); g.lineWidth = 1.5; g.beginPath(); g.moveTo(px, py); g.lineTo(...P(t.x + t.vx, t.y + t.vy)); g.stroke();
-    if (t.tier) { g.fillStyle = css("--ink"); g.fillText(t.ttc != null ? `${t.ttc.toFixed(1)} s` : `${t.dist.toFixed(1)} m`, px + 8, py - 6); }
+    if (t.structure) { g.fillStyle = muted + "55"; g.fillRect(px - 3, py - 3, 6, 6); continue; }
+    const col = TIER(t.tier);
+    if (t.tier) { g.shadowColor = col; g.shadowBlur = 12; }
+    g.fillStyle = col; g.globalAlpha = t.tier ? 1 : .5;
+    g.beginPath(); g.arc(px, py, Math.max(4, 0.25 * k), 0, 2 * Math.PI); g.fill(); g.globalAlpha = 1; g.shadowBlur = 0;
+    g.strokeStyle = col; g.lineWidth = 1.5; g.beginPath(); g.moveTo(px, py); g.lineTo(...P(t.x + t.vx, t.y + t.vy)); g.stroke();
+    if (t.tier) { g.fillStyle = css("--ink"); g.fillText(t.ttc != null ? `${t.ttc.toFixed(1)} s` : `${t.dist.toFixed(1)} m`, px + 9, py - 7); }
   }
-  // the head + active cues on a ring
   g.fillStyle = css("--ink"); g.beginPath(); g.arc(cx, cy, 6, 0, 2 * Math.PI); g.fill();
   for (const c of S.cues || []) {
-    const a = c.az * Math.PI / 180, rr = 26;
-    g.fillStyle = cueColor(c.kind); g.beginPath(); g.arc(cx + rr * Math.sin(a), cy - rr * Math.cos(a), 6, 0, 2 * Math.PI); g.fill();
+    const a = c.az * Math.PI / 180, rr = 28, col = cueColor(c.kind);
+    g.shadowColor = col; g.shadowBlur = 14; g.fillStyle = col;
+    g.beginPath(); g.arc(cx + rr * Math.sin(a), cy - rr * Math.cos(a), 6, 0, 2 * Math.PI); g.fill(); g.shadowBlur = 0;
   }
 }
 
@@ -200,32 +209,37 @@ function drawMap() {
   const u = S.sim, span = 14, k = h / span;
   const cxw = u.x, cyw = u.y + span * 0.35;
   const P = (x, y) => [w / 2 + (x - cxw) * k, h / 2 - (y - cyw) * k];
-  g.fillStyle = "#1b1e24"; g.fillRect(0, 0, w, h);
-  for (const f of world.floors) { const [x0, y0] = P(f.x0, f.y1), [x1, y1] = P(f.x1, f.y0); g.fillStyle = f.z < -0.05 ? "rgba(156,39,176,.45)" : "#2a2e36"; g.fillRect(x0, y0, x1 - x0, y1 - y0); }
+  g.fillStyle = css("--canvas"); g.fillRect(0, 0, w, h);
+  for (const f of world.floors) { const [x0, y0] = P(f.x0, f.y1), [x1, y1] = P(f.x1, f.y0); g.fillStyle = f.z < -0.05 ? css("--drop") + "66" : css("--canvas-floor"); g.fillRect(x0, y0, x1 - x0, y1 - y0); }
   for (const b of world.boxes) {
     const [x0, y0] = P(b.lo[0], b.hi[1]), [x1, y1] = P(b.hi[0], b.lo[1]);
-    g.fillStyle = { glass: "rgba(93,173,226,.55)", overhang: "#f5b041", wall: "#aab2bd", obstacle: "#7dcea0" }[b.kind] || "#aaa";
+    g.fillStyle = { glass: "rgba(111,211,230,.55)", overhang: css("--head"), wall: css("--muted"), obstacle: css("--free") + "bb" }[b.kind] || css("--muted");
     g.fillRect(x0, y0, Math.max(2, x1 - x0), Math.max(2, y1 - y0));
   }
-  const [gx, gy] = P(...world.goal); g.fillStyle = "#2fbf6c"; g.font = "16px sans-serif"; g.fillText("★", gx - 7, gy + 6);
-  g.fillStyle = "#ec7063";
+  const [gx, gy] = P(...world.goal); g.fillStyle = css("--free"); g.font = "16px sans-serif"; g.fillText("★", gx - 7, gy + 6);
+  g.fillStyle = "#ff8f8f";
   u.peds.forEach((p, i) => { const [x, y] = P(p[0], p[1]); g.beginPath(); g.arc(x, y, Math.max(3, u.ped_r[i] * k), 0, 2 * Math.PI); g.fill(); });
   const [ux, uy] = P(u.x, u.y);
-  g.fillStyle = "rgba(255,255,255,.07)"; g.beginPath(); g.moveTo(ux, uy);
+  const cone = g.createRadialGradient(ux, uy, 0, ux, uy, 6 * k);
+  cone.addColorStop(0, css("--accent") + "44"); cone.addColorStop(1, css("--accent") + "00");
+  g.fillStyle = cone; g.beginPath(); g.moveTo(ux, uy);
   g.arc(ux, uy, 6 * k, -u.yaw - Math.PI / 4, -u.yaw + Math.PI / 4); g.closePath(); g.fill();
-  g.fillStyle = "#5dade2"; g.beginPath(); g.arc(ux, uy, Math.max(4, 0.25 * k), 0, 2 * Math.PI); g.fill();
-  g.strokeStyle = "#fff"; g.lineWidth = 2; g.beginPath(); g.moveTo(ux, uy); g.lineTo(ux + 14 * Math.cos(u.yaw), uy - 14 * Math.sin(u.yaw)); g.stroke();
-  $("map-sub").textContent = `${u.speed.toFixed(1)} m/s · collisions ${u.collisions}${u.fell ? " · FELL" : ""}${u.reached ? " · reached goal" : ""}`;
+  g.shadowColor = css("--accent"); g.shadowBlur = 14;
+  g.fillStyle = css("--accent"); g.beginPath(); g.arc(ux, uy, Math.max(5, 0.25 * k), 0, 2 * Math.PI); g.fill(); g.shadowBlur = 0;
+  g.strokeStyle = css("--ink"); g.lineWidth = 2; g.lineCap = "round"; g.beginPath(); g.moveTo(ux, uy); g.lineTo(ux + 14 * Math.cos(u.yaw), uy - 14 * Math.sin(u.yaw)); g.stroke(); g.lineCap = "butt";
+  $("map-sub").textContent = `${u.speed.toFixed(1)} m/s · collisions ${u.collisions}${u.fell ? " · fell" : ""}${u.reached ? " · reached goal" : ""}`;
 }
 
 function drawMotors() {
   const h = (S && S.haptics) || {};
   const html = [["left", "Left"], ["ahead", "Ahead"], ["right", "Right"], ["drop", "Drop"]].map(([k, l]) => {
     const v = h[k] || 0, col = k === "drop" ? "var(--drop)" : v >= 1 ? "var(--stop)" : "var(--caution)";
-    return `<div class="motor ${v > 0 ? "buzz" : ""}"><div style="${v > 0 ? `background:${col};border-color:${col};opacity:${0.4 + 0.6 * v}` : ""}"></div>${l}</div>`;
+    return `<div class="motor ${v > 0 ? "buzz" : ""}"><div style="${v > 0 ? `background:${col};border-color:${col};opacity:${0.45 + 0.55 * v};box-shadow:0 0 18px -2px ${col}` : ""}"></div>${l}</div>`;
   }).join("");
   if ($("motors").innerHTML !== html) $("motors").innerHTML = html;
 }
+
+function pill(text, cls) { return `<span class="pill ${cls || ""}" style="height:24px"><i></i>${esc(text)}</span>`; }
 
 function render() {
   if (!S) return;
@@ -238,17 +252,31 @@ function render() {
   const src = S.kind === "sim" ? "sim:" + S.scenario : S.source;
   if ($("source").value !== src && document.activeElement !== $("source")) $("source").value = src;
   const tel = S.telemetry || {};
-  $("s-reflex").textContent = tel.reflex != null ? tel.reflex.toFixed(1) + " ms" : "–";
-  $("s-fps").textContent = S.fps ? S.fps.toFixed(0) : "–";
-  $("s-crowd").textContent = S.sensor_ok === false ? "no depth" : ["quiet", "some", "busy", "packed"][S.free ? S.free.density : 0];
-  $("s-sounds").textContent = (S.cues || []).length;
+  const bar = (id, f) => { $(id).style.width = Math.round(100 * Math.max(0, Math.min(1, f))) + "%"; };
+  $("s-reflex").textContent = tel.reflex != null ? tel.reflex.toFixed(1) + " ms" : "–"; bar("b-reflex", (tel.reflex || 0) / 50);
+  $("s-fps").textContent = S.fps ? S.fps.toFixed(0) : "–"; bar("b-fps", (S.fps || 0) / 15);
+  const dens = S.free ? S.free.density : 0;
+  $("s-crowd").textContent = S.sensor_ok === false ? "no depth" : ["quiet", "some", "busy", "packed"][dens]; bar("b-crowd", (dens + (S.sensor_ok === false ? 0 : 0.5)) / 3.5);
+  $("s-sounds").textContent = (S.cues || []).length; bar("b-sounds", (S.cues || []).length / 2);
   $("t-now").textContent = S.t != null ? `t = ${S.t.toFixed(1)} s` : "";
-  $("chat-be").textContent = S.chat_backend && S.chat_backend !== "none" ? `+ ${S.chat_backend} for open questions` : "built-in answers · offline";
-  $("chips").innerHTML = (S.cues || []).map((c) => `<span class="chip"><i style="background:${cueColor(c.kind)}"></i>${cueText(c).replace(/</g, "&lt;")}</span>`).join("");
+  $("tag").innerHTML = `<span class="chip"><i style="background:${S.sensor_ok === false ? "var(--stop)" : "var(--free)"}"></i>${S.kind === "sim" ? "SIM · " + esc(S.scenario.replace(/_/g, " ")) : "LIVE · Gemini 335L"}</span>`;
+  $("chips").innerHTML = (S.cues || []).map((c) => `<span class="chip"><i style="background:${cueColor(c.kind)}"></i>${esc(cueText(c))}</span>`).join("");
   const log = (S.cue_log || []).slice().reverse().map((c) =>
-    `<li><span class="t">${c.t.toFixed(1)}s</span><i style="background:${cueColor(c.kind)}"></i><span>${(c.kind === "speech" ? `“${c.text}”` : `${c.name} · ${sideWords(c.az)}${c.dist != null ? " " + c.dist.toFixed(1) + " m" : ""}`).replace(/</g, "&lt;")}</span></li>`).join("");
-  if ($("log").innerHTML !== log) $("log").innerHTML = log || `<li class="muted">Silence. Nothing is on a collision course.</li>`;
-  if (S.sim) $("pose").textContent = S.sim.autopilot ? "autopilot" : "manual";
+    `<li><span class="t">${c.t.toFixed(1)}s</span><i style="background:${cueColor(c.kind)}"></i><span>${esc(c.kind === "speech" ? `“${c.text}”` : `${c.name} · ${sideWords(c.az)}${c.dist != null ? " " + c.dist.toFixed(1) + " m" : ""}`)}</span></li>`).join("");
+  if ($("log").innerHTML !== log) $("log").innerHTML = log || `<li class="muted" style="display:block">Silence. Nothing is on a collision course.</li>`;
+  if (S.sim) $("pose").innerHTML = `<i></i>${S.sim.autopilot ? "autopilot" : "manual"}`;
+  // voice state
+  const vb = [];
+  if (S.speaking) vb.push(pill("speaking", "live"));
+  else if (hands.state === "hearing") vb.push(pill("hearing", "live"));
+  else if (S.asleep) vb.push(pill("asleep", "sleep"));
+  else if (S.listening && (hands.enabled || S.mic)) vb.push(pill("listening", "live"));
+  if (S.rest) vb.push(pill("rest mode", "warn")); else if (S.quiet) vb.push(pill("quiet", "warn"));
+  if (S.breathing) vb.push(pill("breathing", "sleep"));
+  vb.push(pill(`${S.voice} · ${S.wpm} wpm`));
+  if (S.chat_backend && S.chat_backend !== "none") vb.push(pill(S.chat_backend));
+  const vbh = vb.join("");
+  if ($("voicebar").innerHTML !== vbh) $("voicebar").innerHTML = vbh;
   renderConvo($("convo"), S.chat || [], interim);
   drawRadar(); drawMap(); drawMotors();
 }
@@ -256,14 +284,14 @@ function render() {
 async function tick() {
   try {
     S = await api("/api/state");
+    if (S.mode === "wearer") { location.href = "/wearer"; return; }
     const name = S.kind === "sim" ? S.scenario : "";
-    if (name !== worldName) { worldName = name; world = name ? await api("/api/world") : null; $("map-title").textContent = name ? `Simulated world · ${name.replace(/_/g, " ")}` : ""; }
+    if (name !== worldName) { worldName = name; world = name ? await api("/api/world") : null; $("map-title").textContent = name ? `World · ${name.replace(/_/g, " ")}` : ""; }
     render();
   } catch (e) { /* reconnecting */ }
 }
-setInterval(tick, 100);
+ready.then(() => { setInterval(tick, 100); tick(); });
 window.addEventListener("resize", render);
-tick();
 </script>
 </body>
 </html>

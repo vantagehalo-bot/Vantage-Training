@@ -29,13 +29,16 @@ from ..datatypes import Cue, CueKind, DropOff, FreeSpace, Tier, Track, VLMTag
 BASE_GAIN = {
     CueKind.SENSOR: 0.6, CueKind.DROP: 0.9, CueKind.STOP: 1.0, CueKind.HEAD: 0.8,
     CueKind.CAUTION: 0.7, CueKind.SOFT: 0.35, CueKind.OBSTACLE: 0.5, CueKind.BEACON: 0.25,
-    CueKind.SPEECH: 0.8,
+    CueKind.SPEECH: 0.7,
 }
+REPLY_GAIN = 0.6        # answers and conversation: a calm, conversational level, below the alerts
+WHISPER_REPEAT_S = 25.0  # the same scene words are not said again within this time
 
 
-def speech_duration(text: str) -> float:
-    """Approximate spoken duration (espeak-ng at ~175 wpm)."""
-    return 0.25 + 0.34 * max(1, len(text.split()))
+def speech_duration(text: str, wpm: float = 150.0) -> float:
+    """Approximate spoken duration at ``wpm`` words per minute, plus short pauses at punctuation."""
+    pauses = sum(text.count(c) for c in ",.?!:;")
+    return 0.25 + 60.0 / max(60.0, wpm) * max(1, len(text.split())) + 0.12 * pauses
 
 
 def clamp_words(text: str, n: int) -> str:
@@ -62,15 +65,23 @@ class Governor:
         self.speech_log: List[Tuple[float, str]] = []
         #: quiet mode (wearer asked for fewer sounds): only drop-offs, STOP, head height and caution
         self.quiet = False
+        #: scene whispers from the VLM ("Glass door right"); off in rest mode
+        self.whispers = True
+        self.tts_wpm = 150.0
         self.n_replies = 0
+        self.said_at: Dict[str, float] = {}
+        #: the audio renderer (speech_ready / speech_len); None = no audio, speech is timed by estimate
+        self.voice = None
 
     # ------------------------------------------------------------------ inputs
     def push_speech(self, t: float, text: str, az_deg: float, band: int = 1) -> None:
         text = clamp_words(text, self.cfg.speech_max_words)
         if not text:
             return
-        # do not queue the same words twice
+        # do not queue the same words twice, nor repeat them soon after they were said
         if any(c.text == text for _, c in self.speech_q) or (self.speaking and self.speaking.text == text):
+            return
+        if t - self.said_at.get(text, -1e9) < WHISPER_REPEAT_S:
             return
         cue = Cue(kind=CueKind.SPEECH, key=f"speech:{text}", az_deg=float(np.clip(az_deg, -90, 90)),
                   band=band, text=text, urgency=0.3, pulse_hz=0.0)
@@ -100,7 +111,15 @@ class Governor:
     def is_speaking(self) -> bool:
         return self.speaking is not None
 
+    @property
+    def reply_pending(self) -> bool:
+        """An answer is queued (e.g. still being synthesised) or being spoken."""
+        return (self.speaking is not None and self.speaking.timbre == "reply") or \
+            any(c.timbre == "reply" for _, c in self.speech_q)
+
     def push_whispers(self, t: float, tags: List[VLMTag]) -> None:
+        if not self.whispers:
+            return
         for tag in tags:
             band = 2 if tag.el_deg > 15 else 0 if tag.el_deg < -15 else 1
             self.push_speech(t, tag.label, tag.az_deg, band)
@@ -202,7 +221,7 @@ class Governor:
         if free is not None:
             if free.density_level >= 2 and self.prev_density < 2 and not self.quiet \
                     and t - self.last_crowd_t > cfg.crowd_summary_min_interval_s:
-                self.push_speech(t, "Crowd ahead, slow down", 0.0)
+                self.push_speech(t, "Busy ahead, go gently", 0.0)
                 self.last_crowd_t = t
             self.prev_density = free.density_level
 
@@ -239,12 +258,23 @@ class Governor:
         # speech may start if nothing dangerous is playing and at most (budget-1) important
         # cues (caution or above) want the channel; it pre-empts soft cues and the beacon.
         n_important = sum(1 for c in cands if c.priority < CueKind.SOFT)
+        ready_i = None
         if self.speaking is None and self.speech_q and not danger and n_important < cfg.max_concurrent_sounds:
-            t_enq, sp = self.speech_q.popleft()
+            for i, (_, c) in enumerate(self.speech_q):
+                if self.voice is None or self.voice.speech_ready(c.text):
+                    ready_i = i
+                    break
+        if ready_i is not None:
+            t_enq, sp = self.speech_q[ready_i]
+            del self.speech_q[ready_i]
             self.speaking = sp
-            self.speaking_until = t + speech_duration(sp.text)
+            dur = self.voice.speech_len(sp.text) if self.voice is not None else None
+            self.speaking_until = t + (dur + 0.1 if dur else speech_duration(sp.text, self.tts_wpm))
             sp.onset_t = t
             self.speech_log.append((t, sp.text))
+            if sp.timbre != "reply":
+                self.said_at[sp.text] = t
+                self.said_at = {k: v for k, v in self.said_at.items() if t - v < WHISPER_REPEAT_S}
             self.onsets.append(t)
 
         budget = cfg.max_concurrent_sounds - (1 if self.speaking is not None else 0)
@@ -282,7 +312,7 @@ class Governor:
             out.append(c)
         if self.speaking is not None:
             sp = self.speaking
-            sp.gain = BASE_GAIN[CueKind.SPEECH]
+            sp.gain = REPLY_GAIN if sp.timbre == "reply" else BASE_GAIN[CueKind.SPEECH]
             new_active[sp.key] = sp
             out.append(sp)
         for k in list(self.habit_ref):

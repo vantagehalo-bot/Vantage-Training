@@ -7,6 +7,7 @@ pytest>=7
 # optional, on the Halo (CM5):
 # pyorbbecsdk2>=2.0   # Gemini 335L
 # sounddevice>=0.4    # live audio to the Shokz over Bluetooth
+# piper-tts>=1.2        # natural offline voice (set PIPER_MODEL to a .onnx voice)
 # vosk>=0.3.45         # offline speech recognition for --wearer (plus a model from alphacephei.com/vosk/models)
 # h5py>=3.0           # measured .sofa HRTFs
 # gpiozero>=2.0       # vibration motors

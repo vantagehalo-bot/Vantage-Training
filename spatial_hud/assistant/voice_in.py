@@ -1,10 +1,9 @@
 """Speech input for the wearer mode on the Halo (no screen).
 
 * ``VoskListener``  - offline speech recognition on the CM5 (``pip install vosk sounddevice`` and a
-  small English model, e.g. vosk-model-small-en-us-0.15, ~40 MB). Listens all the time; only
-  utterances that start with the wake word ("Vantage ...", "Hey Vantage ...") are passed on, so
-  conversations around the wearer are ignored. Saying just "Vantage" opens a 6 s window for the
-  question.
+  small English model, e.g. vosk-model-small-en-us-0.15, ~40 MB). Listens all the time. With
+  ``wake_word=False`` every utterance is passed on and ``Assistant.hear`` applies the hands-free
+  rules (wake word, follow-up window, barge-in); with ``wake_word=True`` it filters by itself.
 * ``KeyboardListener`` - type questions (over SSH, for testing).
 
 The browser GUI has its own microphone button (Web Speech API) and does not need either.

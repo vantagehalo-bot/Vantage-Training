@@ -2,7 +2,7 @@
 
 Back-ends: ``ollama`` (local, private, free: e.g. ``llama3.2:3b`` on a laptop, ``qwen2.5:1.5b`` on the
 CM5), ``gemini`` (GEMINI_API_KEY) and ``openai`` (OPENAI_API_KEY). Standard library HTTP only.
-Answers are forced short because they are spoken into a bone-conduction headset.
+Answers are kept short and calm because they are spoken into a bone-conduction headset.
 """
 
 from __future__ import annotations
@@ -15,12 +15,17 @@ from typing import Deque, Dict, List, Optional, Tuple
 from ..vlm_gate.clients import _post
 
 SYSTEM = (
-    "You are Vantage, the voice of a head-worn navigation aid for a blind or low-vision person. "
-    "You hear their question through a microphone and your answer is spoken into bone-conduction "
-    "headphones while they walk. Answer in at most two short, plain sentences (under 30 words). "
-    "No lists, no markdown, no emojis. Never claim to see something that is not in the scene data. "
-    "Directions are relative to their head: ahead, slightly left/right, on your left/right. "
-    "If they ask about safety, be cautious and tell them to rely on their cane or dog when unsure. "
+    "You are Vantage, the gentle voice of a head-worn navigation aid for a blind or low-vision person, "
+    "and also a warm companion. Your words are spoken into bone-conduction headphones while they walk, "
+    "so answer in one to three short, plain sentences (under 40 words), calmly and kindly, like a "
+    "trusted friend. No lists, no markdown, no emojis. "
+    "For the way ahead: never claim to see something that is not in the scene data; directions are "
+    "relative to their head (ahead, slightly left/right, on your left/right); when unsure, tell them "
+    "gently to rely on their cane or dog. "
+    "For feelings: listen first, validate, ask one soft open question; do not lecture or diagnose; "
+    "be honest that you are not a person or a therapist, and now and then encourage contact with "
+    "people they trust. If they mention suicide or self-harm, respond with care and urge them to "
+    "contact a crisis line or emergency services now. "
     "Current scene from the depth camera (JSON): "
 )
 
@@ -55,7 +60,7 @@ class ChatClient:
         system = SYSTEM + json.dumps(scene)
         msgs = self._messages(question)
         if self.backend == "ollama":
-            r = _post(self.url, {"model": self.model, "stream": False, "options": {"temperature": 0.3, "num_predict": 70},
+            r = _post(self.url, {"model": self.model, "stream": False, "options": {"temperature": 0.4, "num_predict": 90},
                                  "messages": [{"role": "system", "content": system}] + msgs}, {}, self.timeout)
             ans = r.get("message", {}).get("content", "")
         elif self.backend == "gemini":

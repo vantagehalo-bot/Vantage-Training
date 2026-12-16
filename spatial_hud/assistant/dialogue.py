@@ -6,6 +6,13 @@ Answers come from the depth pipeline (instant, offline). "Describe" and "where i
 VLM. Anything else can optionally go to a chat model (Ollama / Gemini / OpenAI) with the current
 scene as context.
 
+It is also a companion (``companion.py``): it notices how the wearer feels, listens, can guide a
+breathing exercise and always answers talk of self-harm with care and a crisis line.
+
+Everything the wearer needs is a voice command (there is no keyboard on the Halo): rest / resume
+guidance, quiet mode, louder / softer, slower / faster speech, repeat, stop, go to sleep, and
+"Vantage" to wake up. ``hear`` applies the hands-free rules (wake word, follow-up window, barge-in).
+
 Safety rules still win: the governor cuts an answer for any danger cue and repeats it afterwards.
 """
 
@@ -20,12 +27,18 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from ..datatypes import HUDOutput, Tier
+from ..cognition.governor import speech_duration
+from ..datatypes import CueKind, HUDOutput, Tier
+from .companion import CRISIS, Companion
 
 WAKE = re.compile(r"^\s*(?:(?:hey|ok|okay|hi)\s+)?(?:vantage|advantage|van tage)\b[\s,.!?]*", re.I)
+WAKE_ANY = re.compile(r"(?:\b(?:hey|ok|okay|hi)\s+)?\b(?:vantage|advantage|van tage)\b[\s,.!?]*", re.I)
+BARGE_IN = re.compile(r"^\s*(stop|wait|cancel|quiet|shh+|hold on|enough)\b", re.I)
+FILLER = re.compile(r"^(ok|okay|hmm+|mm+|uh+|um+|ah+|oh|right|cool|alright|fine|i see|got it|nice|good)$")
+FOLLOW_UP_S = 8.0          # after Vantage speaks, the wearer can answer without saying "Vantage"
 
-HELP = ("Ask me: what's ahead, is it clear, which way, how busy, any stairs, or where's the door. "
-        "Say quiet mode for fewer sounds, or stop.")
+HELP = ("Ask me what's ahead, which way, or where something is. Say rest mode, slower, or softer. "
+        "Or just talk to me. I'm listening.")
 
 DENSITY_WORDS = {0: "It's quiet around you", 1: "A few people around", 2: "It's busy", 3: "It's very crowded"}
 
@@ -65,7 +78,8 @@ class Sighting:
 class Assistant:
     """Turns an utterance into an answer. Call ``observe`` every frame, ``handle`` per utterance."""
 
-    def __init__(self, hud, chat=None, speak: bool = True, clock: Callable[[], float] = time.time):
+    def __init__(self, hud, chat=None, speak: bool = True, clock: Callable[[], float] = time.time,
+                 region: str = "", hooks: Optional[Dict[str, Callable]] = None):
         self.hud = hud
         self.chat = chat                    # optional ChatClient (assistant/chat.py)
         self.speak = speak
@@ -79,6 +93,11 @@ class Assistant:
         self.describe_until = -1.0
         self.lock = threading.RLock()
         self._pending_chat: List[str] = []
+        self.companion = Companion(self._say, region=region, clock=clock)
+        self.asleep = False                 # "go to sleep": only the wake word is heard
+        self.listen_until = 0.0             # wall time until which a follow-up needs no wake word
+        self.last_user_t = clock()
+        self.hooks: Dict[str, Callable] = hooks or {}
 
     # ------------------------------------------------------------------ per frame
     def observe(self, out: HUDOutput) -> None:
@@ -96,8 +115,41 @@ class Assistant:
             self.seen = {k: v for k, v in self.seen.items() if out.t - v.t < 120.0}
             while self._pending_chat:
                 self._say(self._pending_chat.pop(0), intent="chat")
+            gov = self.hud.gov
+            busy = gov.is_speaking or gov.reply_pending
+            self.companion.tick(busy)
+            calm = all(c.kind >= CueKind.SOFT for c in out.cues)
+            if calm and not busy and not self.asleep:
+                self.companion.check_in(self.last_user_t)
 
     # ------------------------------------------------------------------ utterances
+    def hear(self, text: str) -> Optional[str]:
+        """Hands-free speech. Returns the reply, or None when the utterance was not meant for Vantage.
+
+        Rules: the wake word ("Vantage ...") always works and wakes Vantage from sleep; right after
+        Vantage has spoken (and during an emotional conversation) the wearer can answer without it;
+        while Vantage is talking only the wake word or "stop / wait" gets through (barge-in), so its
+        own voice and nearby conversations are ignored."""
+        raw = (text or "").strip()
+        if not raw:
+            return None
+        m = WAKE_ANY.search(raw)
+        if CRISIS.search(raw.lower().replace("’", "'")):
+            return self.handle(raw)          # always heard, whatever Vantage is doing
+        if self.hud.gov.is_speaking and not m and not BARGE_IN.match(raw):
+            return None
+        if m:
+            self.asleep = False
+            return self.handle(raw[m.start():])
+        if self.conversation_open() or BARGE_IN.match(raw):
+            return self.handle(raw)
+        return None
+
+    def conversation_open(self) -> bool:
+        if self.asleep:
+            return False
+        return self.clock() < self.listen_until or self.companion.in_conversation()
+
     def handle(self, text: str) -> str:
         """Process one utterance. Returns the reply text ('' = nothing to say)."""
         with self.lock:
@@ -105,28 +157,67 @@ class Assistant:
             if not raw:
                 return ""
             self.log.append(Turn("user", raw, self.clock()))
+            self.last_user_t = self.clock()
             q = WAKE.sub("", raw).strip().lower()
+            q = q.replace("’", "'")
             q = re.sub(r"[^a-z0-9' ]+", " ", q)
             q = re.sub(r"\s+", " ", q).strip()
             if not q:
+                self.asleep = False
+                self.companion.cancel()
                 return self._say("Yes?", intent="wake")
+            if CRISIS.search(q):
+                self.hud.gov.stop_speaking(self.t)      # answer straight away
+            r = self.companion.crisis(q)
+            if r is not None:
+                return r
+            for pattern, fn in self._commands():
+                m = re.search(pattern, q)
+                if m:
+                    return fn(q, m)
+            r = self.companion.reply(q)
+            if r is not None:
+                return r
             for pattern, fn in self._intents():
                 m = re.search(pattern, q)
                 if m:
                     return fn(q, m)
+            if FILLER.match(q) and not self.companion.offer_open():
+                self.listen_until = 0.0
+                return ""
+            if self.chat is None or self.companion.s.crisis:
+                r = self.companion.follow_up(q)
+                if r is not None:
+                    return r
             return self._fallback(raw)
+
+    def _commands(self):
+        """Device control by voice: the wearer has no keyboard or screen."""
+        return [
+            (r"^(stop|cancel|shh+|quiet please|shut up|be quiet|stop talking|that's enough|enough|wait|hold on)$", self._stop),
+            (r"\b(go to sleep|stop listening|good ?bye|bye|good night|that's all( for now)?|see you( later)?)\b", self._sleep),
+            (r"^(help|what can (i|you) (say|do)|commands|options|what do i say)$|\bwhat can you do\b", self._help),
+            (r"\b(i need help|help me|can you help)\b(?!.*\b(breathe|relax|calm)\b)", self._need_help),
+            (r"\b(repeat|say (that|it) again|what did you say|pardon|come again)\b", self._repeat),
+            (r"\b(rest mode|pause (the )?(guidance|navigation|guiding)|stop guiding|i'?m (sitting|resting|stopping|"
+             r"taking a break|having a break)|sitting down|taking a break)\b", self._rest),
+            (r"\b(resume|start guiding|guidance on|guide me|let'?s go|i'?m walking( again)?|back to normal|"
+             r"(normal|full) mode|more (sounds|detail|beeps)|unmute)\b", self._resume),
+            (r"\b(quiet|silent|calm) mode\b|\b(fewer|less) (sounds|beeps|noise)\b|too (many|much) (sounds|beeps|noise)|\bmute\b",
+             self._quiet_on),
+            (r"\b(speak|talk|say it|go)? ?(slower|more slowly|slowly)\b(?!.*walk)|\bslow down (your|the) (voice|speech)\b",
+             lambda q, m: self._rate(-20)),
+            (r"\b(speak|talk) (faster|quicker|more quickly)\b|\bspeed up\b|^faster$", lambda q, m: self._rate(20)),
+            (r"\b(louder|volume up|speak up|turn it up|can'?t hear)\b", lambda q, m: self._volume(1.35)),
+            (r"\b(softer|volume down|turn it down|too loud|quieter|lower (the )?volume)\b", lambda q, m: self._volume(1 / 1.35)),
+            (r"\b(test|team|developer|debug|overlay) (mode|view|screen)\b", lambda q, m: self._mode("test")),
+            (r"\bwearer (mode|view|screen)\b", lambda q, m: self._mode("wearer")),
+            (r"\bwhat time\b|\bthe time\b", self._time),
+            (r"\bwhat day\b|\b(what'?s|what is) the date\b|\btoday'?s date\b", self._date),
+        ]
 
     def _intents(self):
         return [
-            (r"^(stop|cancel|shh+|quiet please|shut up|be quiet|stop talking|that's enough|enough)$", self._stop),
-            (r"\b(help|what can (i|you) (say|do)|commands|options)\b", self._help),
-            (r"\b(repeat|say (that|it) again|what did you say|pardon|come again)\b", self._repeat),
-            (r"\b(quiet|silent) mode\b|\b(fewer|less) (sounds|beeps|noise)\b|too (many|much) (sounds|beeps|noise)|\bmute\b",
-             self._quiet_on),
-            (r"\b(normal|full) mode\b|\bmore (sounds|detail|beeps)\b|\bunmute\b", self._quiet_off),
-            (r"\b(louder|volume up|speak up|turn it up)\b", lambda q, m: self._volume(1.4)),
-            (r"\b(softer|volume down|turn it down|too loud|lower)\b", lambda q, m: self._volume(1 / 1.4)),
-            (r"\bwhat time\b|\bthe time\b", self._time),
             (r"\b(which way|where (should|do|can) i go|find (a |me a )?(gap|way|path)|way (around|through)|go around|best way)\b",
              self._which_way),
             (r"\b(is it|is the (way|path)|am i) (clear|safe|ok|okay)\b|\bcan i (go|walk|keep going)\b|\b(clear|safe) ahead\b|\banything (ahead|in front)\b",
@@ -135,44 +226,90 @@ class Assistant:
             (r"\b(stairs?|steps?|curb|kerb|drop|edge|hole)\b", self._drops),
             (r"\bwhere(?:'s| is| are)(?: the| a| my)? (?P<obj>[a-z ]{2,30})$|\b(?:find|look for)(?: the| a| my)? (?P<obj2>[a-z ]{2,30})$",
              self._where_is),
-            (r"\b(what('s| is) (around|ahead|in front|there|here|this)|describe|what (do|can) you see|look around|where am i|tell me what)",
+            (r"\b(what('s| is) (around|ahead|in front|there|here|this)|describe|what (do|can) you see|look around|where am i|"
+             r"tell me what|i'?m lost)",
              self._describe),
-            (r"^(hi|hello|hey|good (morning|afternoon|evening))\b", lambda q, m: self._say(
-                "Hi, I'm Vantage. Ask me what's ahead, or say help.", intent="greet")),
-            (r"\b(thanks|thank you|cheers)\b", lambda q, m: self._say("You're welcome.", intent="thanks")),
+            (r"^(hi|hello|hey|good (morning|afternoon|evening)|hiya|yo)\b", self._greet),
+            (r"\b(thanks|thank you|cheers)\b", lambda q, m: self._say(
+                self.companion._pick("thanks", ["You're welcome.", "Any time.", "Happy to help."]), intent="thanks")),
         ]
 
     # ------------------------------------------------------------------ intents
     def _stop(self, q, m) -> str:
         self.hud.gov.stop_speaking(self.t)
         self.looking_for = None
+        self.companion.cancel()
+        self.listen_until = self.clock() + FOLLOW_UP_S
         self.log.append(Turn("vantage", "(stopped talking)", self.clock(), "stop"))
         return ""
 
+    def _sleep(self, q, m) -> str:
+        self.companion.cancel()
+        txt = self._say("Okay. I'll be quiet, and still warn you about anything close. Say Vantage when you need me.",
+                        intent="sleep")
+        self.asleep = True
+        self.listen_until = 0.0
+        return txt
+
     def _help(self, q, m) -> str:
         return self._say(HELP, intent="help")
+
+    def _need_help(self, q, m) -> str:
+        self.companion._offer("talk")
+        return self._say("I'm here. Do you need help finding your way, or would you like to talk?", intent="help")
+
+    def _greet(self, q, m) -> str:
+        name = f", {self.companion.s.name}" if self.companion.s.name else ""
+        hour = time.localtime(self.clock()).tm_hour
+        part = "Good morning" if hour < 12 else "Good afternoon" if hour < 18 else "Good evening"
+        return self._say(f"{part}{name}. I'm here. How can I help?", intent="greet")
+
+    def _rest(self, q, m) -> str:
+        self.hud.gov.quiet = True
+        self.hud.gov.whispers = False
+        return self._say("Okay, resting. I'll stay quiet, and only speak up if something is very close.", intent="rest")
+
+    def _resume(self, q, m) -> str:
+        self.hud.gov.quiet = False
+        self.hud.gov.whispers = True
+        return self._say("Okay, I'm guiding you again.", intent="resume")
+
+    def _rate(self, d: int) -> str:
+        a = self.hud.cfg.audio
+        a.tts_wpm = int(np.clip(a.tts_wpm + d, 115, 215))
+        self.hud.gov.tts_wpm = a.tts_wpm
+        at_limit = a.tts_wpm in (115, 215)
+        word = "That's as slow as I go." if at_limit and d < 0 else "That's as fast as I go." if at_limit \
+            else "Is this better?" if d < 0 else "Okay, a little quicker."
+        return self._say(word, intent="rate")
+
+    def _mode(self, mode: str) -> str:
+        hook = self.hooks.get("mode")
+        if hook is None:
+            return self._say("There's no screen to switch right now.", intent="mode")
+        hook(mode)
+        return self._say("Showing the team view." if mode == "test" else "Back to the wearer view.", intent="mode")
+
+    def _date(self, q, m) -> str:
+        return self._say(time.strftime("It's %A, the %-d of %B.", time.localtime(self.clock())), intent="time")
 
     def _repeat(self, q, m) -> str:
         return self._say(self.last_reply or "I haven't said anything yet.", intent="repeat")
 
     def _quiet_on(self, q, m) -> str:
         self.hud.gov.quiet = True
-        return self._say("Quiet mode. I'll only warn you about close obstacles and drops.", intent="quiet")
-
-    def _quiet_off(self, q, m) -> str:
-        self.hud.gov.quiet = False
-        return self._say("Normal mode. You'll hear early warnings and the path guide again.", intent="normal")
+        return self._say("Quiet mode. I'll only let you know about close obstacles and drops.", intent="quiet")
 
     def _volume(self, k: float) -> str:
         a = self.hud.cfg.audio
         a.master_gain = float(np.clip(a.master_gain * k, 0.15, 1.6))
-        word = "Louder" if k > 1 else "Softer"
+        word = "Is this better?" if k > 1 else "Is this softer?"
         if a.master_gain in (0.15, 1.6):
-            word = "That's the limit"
-        return self._say(f"{word}.", intent="volume")
+            word = "That's the limit."
+        return self._say(word, intent="volume")
 
     def _time(self, q, m) -> str:
-        return self._say(time.strftime("It's %-I:%M %p."), intent="time")
+        return self._say(time.strftime("It's %-I:%M %p.", time.localtime(self.clock())), intent="time")
 
     def _which_way(self, q, m) -> str:
         if not self._sensor_ok():
@@ -184,7 +321,7 @@ class Assistant:
         if straight >= 3.0 and abs(f.best_deg) < 10:
             return self._say(f"Straight on is clear for {metres(straight).replace(' away', '')}.", intent="way")
         if f.best_clear_m < 1.0:
-            return self._say("Everything is blocked close by. Stop and wait a moment, or turn around.", intent="way")
+            return self._say("It's blocked close by. Let's pause a moment, or turn around.", intent="way")
         turn = "a little" if abs(f.best_deg) < 20 else ""
         side = "right" if f.best_deg > 0 else "left"
         return self._say(f"Go {turn} {side}, about {abs(round(f.best_deg / 5) * 5):.0f} degrees. "
@@ -198,7 +335,7 @@ class Assistant:
         danger = self._danger_tracks()
         drop = self._nearest_drop()
         if drop is not None and drop[1] < 3.0:
-            parts.append(f"Careful, a drop-off {side_words(drop[0])}, {metres(drop[1])}.")
+            parts.append(f"Gently, there's a drop-off {side_words(drop[0])}, {metres(drop[1])}.")
         if danger:
             tr = danger[0]
             what = "a wall" if tr.structure else "someone" if tr.max_h > 1.2 else "something low"
@@ -226,7 +363,7 @@ class Assistant:
         else:
             s += "."
         if lvl >= 2:
-            s += " Slow down and keep with the flow."
+            s += " Take it slowly and go with the flow."
         return self._say(s, intent="crowd")
 
     def _drops(self, q, m) -> str:
@@ -277,7 +414,7 @@ class Assistant:
         if recent:
             s = max(recent, key=lambda s: s.t)
             parts.append(f"{s.label.lower()} {side_words(s.az)}")
-        txt = ", ".join(p for p in parts if p) + ". Let me take a closer look."
+        txt = ", ".join(p for p in parts if p) + ". I'll take a closer look."
         return self._say(txt[0].upper() + txt[1:], intent="describe")
 
     def _fallback(self, raw: str) -> str:
@@ -288,19 +425,24 @@ class Assistant:
             def work():
                 try:
                     ans = self.chat.ask(raw, ctx)
-                except Exception as e:  # noqa: BLE001 - network errors are spoken, not raised
-                    ans = f"Sorry, I couldn't reach the assistant ({type(e).__name__})."
+                except Exception:  # noqa: BLE001 - network errors are spoken, not raised
+                    ans = "Sorry, I couldn't think of an answer just now. I'm still here, and still guiding you."
                 with self.lock:
                     self._pending_chat.append(ans or "Sorry, I don't know.")
             threading.Thread(target=work, daemon=True).start()
             return "…"
-        return self._say("I can tell you what's ahead, find a way through, or look for something. Say help to hear more.",
-                         intent="unknown")
+        return self._say(self.companion._pick("unknown", [
+            "Sorry, I didn't quite catch that. You can ask about the way ahead, or just talk to me.",
+            "I'm not sure I understood. Could you say it another way?",
+        ]), intent="unknown")
 
     # ------------------------------------------------------------------ helpers
     def _say(self, text: str, az: float = 0.0, intent: str = "") -> str:
         text = re.sub(r"\s+", " ", text).strip()
+        if not text:
+            return ""
         self.last_reply = text
+        self.listen_until = self.clock() + speech_duration(text, self.hud.gov.tts_wpm) + FOLLOW_UP_S
         self.log.append(Turn("vantage", text, self.clock(), intent))
         del self.log[:-200]
         if self.speak:
@@ -312,7 +454,7 @@ class Assistant:
 
     @staticmethod
     def _blind_msg() -> str:
-        return "I can't see right now. The camera isn't sending depth. Use your cane and stop if unsure."
+        return "I can't see right now, the camera isn't sending depth. Please use your cane, and pause if unsure."
 
     def _straight_clear(self) -> float:
         f = self.out.free if self.out else None

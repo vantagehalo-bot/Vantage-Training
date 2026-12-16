@@ -4,7 +4,7 @@
 * bell     - static obstacle or structure (BBeep used a bell for static obstacles)
 * ping     - head-height obstacle (bright, high band)
 * sweep    - drop-off: low downward pitch sweep
-* stop     - rapid double beep (paired with all four vibration motors)
+* stop     - quick, rounded double tone (paired with all four vibration motors)
 * beacon   - soft breathy tone at the free-path heading
 * lost     - two-note descending earcon: camera lost
 """
@@ -54,9 +54,12 @@ def grain(timbre: str, pitch_hz: float, sr: int) -> np.ndarray:
         ph = 2 * np.pi * np.cumsum(f) / sr
         x = (np.sin(ph) + 0.3 * np.sin(2 * ph)) * _env(n, sr, 0.01, 0.18)
     elif timbre == "stop":
-        n = int(0.11 * sr); t = np.arange(n) / sr
-        b = np.sin(2 * np.pi * 1000 * t) * (t < 0.04) + np.sin(2 * np.pi * 1000 * t) * ((t > 0.06) & (t < 0.10))
-        x = b * _env(n, sr, 0.002, 1.0)
+        # two quick, rounded tones (not a harsh square beep): unmistakable, but not shouting
+        n = int(0.13 * sr); t = np.arange(n) / sr
+        def blip(t0, dur):
+            u = np.clip((t - t0) / dur, 0, 1)
+            return np.sin(np.pi * u) ** 2 * ((t >= t0) & (t <= t0 + dur))
+        x = (np.sin(2 * np.pi * 880 * t) + 0.25 * np.sin(2 * np.pi * 1760 * t)) * (blip(0.0, 0.05) + blip(0.07, 0.05))
     elif timbre == "beacon":
         n = int(0.25 * sr); t = np.arange(n) / sr
         tone = np.sin(2 * np.pi * pitch_hz * t) + 0.15 * np.sin(2 * np.pi * 2 * pitch_hz * t)

@@ -58,46 +58,86 @@ python -m spatial_hud --app                     # open http://127.0.0.1:8765 and
 python -m spatial_hud --app --mode wearer       # start straight in one mode (or --mode test)
 python -m spatial_hud --app --source orbbec     # same app on the live Gemini 335L
 python -m spatial_hud --app --host 0.0.0.0      # reach it from a phone on the same Wi-Fi
+python -m spatial_hud --app --vosk-model ~/vosk-model-small-en-us-0.15   # hands-free mic on the device itself
 python -m spatial_hud --wearer                  # no screen at all: speak (Vosk) or type, hear the answers
 ```
 
-**Wearer mode** is the real-use mode. It is minimal: one status line, the conversation and a big
-hold-to-talk button (the space bar works too). The safety reflexes keep running underneath. You talk
-to Vantage, and it answers in under 30 words through the same audio channel as the hazard sounds.
-A spoken reply never covers a warning: danger cuts it off, and it is repeated afterwards.
+Both modes run the same system and can be switched with the tabs at the top, or by voice ("show the
+test view" / "wearer view").
 
-Things it understands, without any internet connection:
-- "what's ahead"
-- "is it clear"
-- "which way"
-- "how busy is it"
-- "any stairs"
-- "where's the door" (it keeps looking and says "Found it" when it sees one)
-- "quiet mode" / "normal mode"
-- "louder" / "softer"
-- "repeat"
-- "stop"
-- "what time is it"
+### Wearer mode: hands-free, voice only
 
-"What's ahead" and "where's …" also wake the scene describer (`--vlm`). Anything else goes to an
-optional chat model: `--chat ollama|gemini|openai`, with the key read from the environment.
+The wearer has no keyboard and no screen, so everything works by voice. The page is only a companion
+display for whoever is helping: a calm voice orb, one status sentence and live captions.
 
-**Test mode** is for the team. It shows:
+- **Talking to Vantage.** Say "Vantage" and then the question. After Vantage answers, you have 8 s to
+  follow up without the wake word. During a personal conversation it keeps listening without the
+  wake word.
+- **Interrupting.** While Vantage is talking, only "stop / wait" or the wake word interrupt it. Its
+  own voice and people talking nearby are ignored.
+- **Navigation answers** come from the depth data, offline:
+  - "what's ahead"
+  - "is it clear"
+  - "which way"
+  - "how busy is it"
+  - "any stairs"
+  - "where's the door": it keeps looking and says "Found it"
+  - "I'm lost"
+- **Voice commands:**
+  - "rest mode" / "pause guidance" and "let's go" / "resume";
+  - "quiet mode";
+  - "louder" / "softer";
+  - "speak slower" / "speak faster";
+  - "repeat";
+  - "stop";
+  - "go to sleep" (then "Vantage" wakes it);
+  - "what time is it" / "what's the date";
+  - "help".
+- **A companion, not just a tool** (`assistant/companion.py`, works offline):
+  - It notices how the wearer feels: lonely or left out, low, anxious, tired, angry, bored or happy.
+  - It answers with empathy first, then offers something gentle: to talk, a guided breathing exercise or a fun fact.
+  - It listens to follow-ups and, after a few turns, gently suggests calling someone they trust.
+  - It remembers their name and is honest that it is not a person.
+- **Safety.** Any mention of suicide or self-harm is always heard, even mid-sentence. Vantage stops
+  what it is saying and answers with care and a crisis line for `--region` / `VANTAGE_REGION`:
+  - `in`: Tele-MANAS 14416
+  - `us` / `ca`: 988
+  - `uk` / `ie`: Samaritans 116 123
+  - `au`: Lifeline 13 11 14
+  - otherwise: "your local emergency number"
+- **Soft by design.**
+  - Answers are spoken at a calm 150 wpm, below the level of the alerts, and danger cuts them off (they are repeated afterwards).
+  - The STOP tone is a rounded double tone, not a beep.
+  - Scene whispers are never repeated within 25 s.
+  - The crowd summary ("Busy ahead, go gently") plays at most every 30 s.
+- **Voice.** Speech is synthesised off the safety loop and starts once it is ready.
+  - The default is espeak-ng, softened.
+  - For a natural voice that runs offline on the CM5, use Piper:
+    ```bash
+    pip install piper-tts
+    export PIPER_MODEL=/path/en_US-lessac-medium.onnx   # rhasspy/piper-voices on Hugging Face
+    ```
+- **Open-ended chat.** Anything else can go to `--chat ollama|gemini|openai`, with keys taken from the
+  environment. The chat model gets a warm companion prompt; the crisis path always stays local.
+
+### Test mode: for the team
+
 - the depth or colour camera with the grid, tracks, drop-offs and free-path overlay;
 - a radar of the sounds around the head;
 - the simulator map, which you can drive yourself with the arrow keys or WASD;
-- the motors, the cue log ("what the wearer hears") and latency;
-- the same chat box.
+- the cue log ("what the wearer hears"), the motors and latency;
+- the conversation, with hands-free listening and push-to-talk (hold <kbd>T</kbd>);
+- pills showing whether Vantage is listening or speaking, which voice it uses and its speaking rate.
 
 Scenarios can be switched live, and the sound plays in the browser.
 
-Microphone notes:
-- In the browser, push-to-talk uses the Web Speech API. That needs Chrome or Edge on `localhost` or https; otherwise type.
-- `--wearer` uses offline Vosk:
-  - install it with `pip install vosk sounddevice`;
-  - download a small English model and pass it with `--vosk-model` or `VOSK_MODEL`;
-  - start each request with "Vantage…". After it answers you have 6 s for a follow-up without the wake word.
-- Without Vosk, `--wearer` reads typed lines.
+### Microphones
+
+- **In the browser.** Hands-free listening and push-to-talk use the Web Speech API. That needs
+  Chrome or Edge on `localhost` or https; otherwise type.
+- **On the Halo.** Use offline Vosk: `pip install vosk sounddevice`, plus a small English model passed
+  with `--vosk-model` or `VOSK_MODEL`. It works with both `--app` and `--wearer`.
+- **Without a microphone,** `--wearer` reads typed lines.
 
 ## How it works
 
@@ -126,7 +166,7 @@ The rules come from the research in `research_notes/Crowd navigation HUD/`.
 | **BBeep TTC tiers:** soft < 5 s, caution < 2.5 s, STOP < 0.7 m. | `config.TTCConfig` |
 | **At most 2 sounds at once**, one per tier. Priority: sensor lost > drop-off > STOP > head height > caution > soft > free-path beacon > speech. | `cognition/governor.py` |
 | **Azimuth through HRTF, height through pitch** (bone conduction carries left/right well and up/down badly). Timbre gives the type: marimba = person, bell = structure, sweep = drop-off. | `audio_hrtf/` |
-| **Crowd mode:** at "busy" density, soft cues are muted and one 4-word summary is spoken ("Crowd ahead, slow down"), at most every 12 s. | `governor.step` |
+| **Crowd mode:** at "busy" density, soft cues are muted and one gentle 4-word summary is spoken ("Busy ahead, go gently"), at most every 30 s. | `governor.step` |
 | **Follow the flow:** people walking away in your direction don't block the free path. The beacon points to the gap only when the way ahead is actually blocked. | `runtime/hud.py`, `geometry/freespace.py` |
 | **No flicker or nagging:** 0.8 s minimum on-time, rate-limited onsets, habituation (−6 dB and slower pulses after 4 s unless the cue gets more urgent). | `governor._select` |
 | **Speech:** at most 4 words, never overlapping, dropped when stale, cut by any danger cue. | `governor` |
@@ -196,7 +236,7 @@ The two baselines:
 | `cognition/governor.py` | the attention budget: what the user hears and feels |
 | `audio_hrtf/` | parametric/SOFA HRTF, sound grains, espeak-ng TTS, renderer + limiter |
 | `vlm_gate/` | trigger gate, Ollama/Gemini/OpenAI/mock clients, worker process |
-| `assistant/` | the spoken assistant: intents answered from depth, find-and-report, optional chat model, Vosk/keyboard input |
+| `assistant/` | the spoken assistant: navigation answers, voice commands, hands-free rules, companion (feelings, breathing, crisis line), optional chat model, Vosk/keyboard input |
 | `app/` | the two-mode web app: engine, stdlib HTTP server, overlay renderer, `static/` pages |
 | `runtime/` | reflex-loop HUD, real-time runner, shared memory IPC, telemetry |
 | `sim/` | world, social-force pedestrians, synthetic depth+IMU camera, 18 scenarios, user model, episodes, visualiser |
