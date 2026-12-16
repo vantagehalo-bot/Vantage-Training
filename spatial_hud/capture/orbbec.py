@@ -29,11 +29,14 @@ class OrbbecSource:
     The IMU runs at ~200 Hz and the video at 30 Hz, so most framesets carry only motion data.
     read() therefore drains framesets until a depth frame arrives, keeping the newest IMU sample
     on the way. If no depth arrives for a few seconds it steps down to a simpler stream setup
-    (no colour alignment, then no IMU / colour) - some USB ports and firmware can't run them all.
-    """
+    (no colour, then no IMU) - some USB ports and firmware can't run them all.
 
-    LADDER = (dict(color=True, align=True, imu=True),
-              dict(color=True, align=False, imu=True),
+    Colour is only for the whisper model and the colour view, so it is decoded at most a few
+    times a second; depth runs at the full camera rate.
+    """
+    COLOR_HZ = 4.0
+
+    LADDER = (dict(color=True, align=False, imu=True),     # no D2C alignment: costly, and nothing needs it
               dict(color=False, align=False, imu=True),
               dict(color=False, align=False, imu=False))
     NO_DEPTH_S = 3.0
@@ -56,6 +59,8 @@ class OrbbecSource:
         self.last_accel = np.array([0.0, -9.81, 0.0])
         self.last_gyro = np.zeros(3)
         self.status = ""
+        self.rgb = None
+        self.rgb_t = 0.0
         self.imu_fix = None          # (axis map, scale) worked out from the first still readings
         self._imu_seen = []
         self.ladder = [c for c in self.LADDER if color or not c["color"]]
@@ -207,7 +212,10 @@ class OrbbecSource:
         z *= d.get_depth_scale() / 1000.0
         depth = downsample_depth(z, self.downsample)
         intr = self._intrinsics(w, h)
-        rgb = _color_to_rgb(self.ob, c) if c is not None else None
+        if c is not None and time.monotonic() - self.rgb_t >= 1.0 / self.COLOR_HZ:
+            self.rgb_t = time.monotonic()
+            self.rgb = _color_to_rgb(self.ob, c)
+        rgb = self.rgb
         return Frame(t=t, depth=depth, accel=self.last_accel.copy(), gyro=self.last_gyro.copy(), intrinsics=intr, rgb=rgb)
 
     def frames(self) -> Iterator[Frame]:

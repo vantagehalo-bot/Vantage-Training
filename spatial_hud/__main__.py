@@ -41,7 +41,7 @@ def _demo(args) -> int:
         modes = ["ours"] + (["scalar", "vlm_only"] if args.compare else [])
         for mode in modes:
             t0 = time.time()
-            res = run_episode(name, mode, seed=args.seed, cfg=cfg, fps=args.fps, duration=args.duration,
+            res = run_episode(name, mode, seed=args.seed, cfg=cfg, fps=args.fps or 15.0, duration=args.duration,
                               record=True, render_audio=(mode == "ours"), vlm_backend=args.vlm)
             base = os.path.join(args.out, f"{name}_{mode}")
             wav = None
@@ -55,7 +55,7 @@ def _demo(args) -> int:
                      "vlm_only": "BASELINE A: VLM narration"}[mode]
             files = []
             if not args.no_video:
-                files += render_video(res.frames, world, scn, base + ".mp4", label, fps=args.fps, audio_wav=wav,
+                files += render_video(res.frames, world, scn, base + ".mp4", label, fps=args.fps or 15.0, audio_wav=wav,
                                       stride=args.stride, gif_path=base + ".gif" if args.gif else None)
             files.append(contact_sheet(res.frames, world, scn, base + "_sheet.png", label))
             m = {k: v for k, v in res.metrics.items() if not isinstance(v, list)}
@@ -75,14 +75,19 @@ def _demo(args) -> int:
     return 0
 
 
+def _fps(args, source: str) -> float:
+    return args.fps or (15.0 if source.startswith("sim:") else 30.0)
+
+
 def _app(args) -> int:
     from .app.engine import Engine
     from .app.server import serve
     source = args.source if args.source_set else "sim:" + (args.scenario if args.scenario_set else "mall_mix")
     try:
         eng = Engine(source=source, mode=args.mode or "test", vlm=args.vlm, chat=args.chat, chat_model=args.chat_model,
-                     play_audio=args.play, motors=not args.no_motors, fps=args.fps, region=args.region,
-                     listen=args.vosk_model or os.environ.get("VOSK_MODEL", ""), step_m=args.step_length).start()
+                     play_audio=args.play, motors=not args.no_motors, fps=_fps(args, source), region=args.region,
+                     listen=args.vosk_model or os.environ.get("VOSK_MODEL", ""), step_m=args.step_length,
+                     audio_device=args.audio_device).start()
     except Exception as e:  # noqa: BLE001
         print(f"cannot start source {source!r}: {e}\n(use --source sim:<scenario> until the camera is attached)")
         return 3
@@ -100,8 +105,8 @@ def _wearer_headless(args) -> int:
     from .assistant.voice_in import KeyboardListener, VoskListener
     source = args.source if args.source_set else "sim:" + (args.scenario if args.scenario_set else "mall_mix")
     eng = Engine(source=source, mode="wearer", vlm=args.vlm, chat=args.chat, chat_model=args.chat_model,
-                 play_audio=args.play, motors=not args.no_motors, fps=args.fps, region=args.region,
-                 step_m=args.step_length).start()
+                 play_audio=args.play, motors=not args.no_motors, fps=_fps(args, source), region=args.region,
+                 step_m=args.step_length, audio_device=args.audio_device).start()
 
     printed = set()
 
@@ -159,7 +164,7 @@ def main(argv=None) -> int:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seeds", type=int, default=3, help="benchmark: seeds per scenario")
     ap.add_argument("--duration", type=float, default=None, help="seconds (default: scenario length)")
-    ap.add_argument("--fps", type=float, default=15.0)
+    ap.add_argument("--fps", type=float, default=None, help="loop rate (default 15 in the simulator, 30 on the camera)")
     ap.add_argument("--out", default="hud_out")
     ap.add_argument("--vlm", default="mock", choices=["mock", "ollama", "gemini", "openai", "none"])
     ap.add_argument("--compare", action="store_true", help="--simulate: also render both baselines")
@@ -167,7 +172,10 @@ def main(argv=None) -> int:
     ap.add_argument("--gif", action="store_true")
     ap.add_argument("--stride", type=int, default=1, help="render every n-th frame")
     ap.add_argument("--source", default="sim:counterflow", help="realtime: orbbec | bag:<file> | sim:<scenario>")
-    ap.add_argument("--play", action="store_true", help="realtime: play audio on the default output (Shokz)")
+    ap.add_argument("--play", action="store_true", help="play audio on this computer (default output, or --audio-device)")
+    ap.add_argument("--audio-device", default=os.environ.get("VANTAGE_AUDIO_DEVICE", ""),
+                    help="part of the output device's name, e.g. shokz or openrun (see --list-audio)")
+    ap.add_argument("--list-audio", action="store_true", help="list audio output devices and exit")
     ap.add_argument("--no-motors", action="store_true")
     ap.add_argument("--workers", type=int, default=os.cpu_count() or 2)
     ap.add_argument("--mode", choices=["test", "wearer"], default=None, help="--app: open straight into one mode")
@@ -188,6 +196,12 @@ def main(argv=None) -> int:
     args.source_set = any(a == "--source" or a.startswith("--source=") for a in argv_list)
     args.scenario_set = any(a == "--scenario" or a.startswith("--scenario=") for a in argv_list)
 
+    if args.list_audio:
+        import sounddevice as sd
+        for i, d in enumerate(sd.query_devices()):
+            if d["max_output_channels"] >= 2:
+                print(f"{i:3d}  {d['name']}")
+        return 0
     if args.list_scenarios:
         from .sim.scenarios import SCENARIOS
         for n, s in SCENARIOS.items():

@@ -8,6 +8,8 @@ from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Dict, List, Optional
 
+import os
+
 import numpy as np
 from scipy.signal import fftconvolve, lfilter
 
@@ -165,6 +167,72 @@ class SpatialRenderer:
         self.buf[-n:] = 0.0
         self.voices_hist.append(len(tonal) + (1 if speech is not None else 0))
         return out.astype(np.float32)
+
+
+def pick_output(name: str = ""):
+    """sounddevice output index whose name contains `name` (e.g. "shokz", "openrun"), else the default.
+    On Windows a Bluetooth headset shows twice: prefer the stereo 'Headphones' over 'Hands-Free'."""
+    import sounddevice as sd
+    want = (name or os.environ.get("VANTAGE_AUDIO_DEVICE", "")).lower()
+    devs = [(i, d) for i, d in enumerate(sd.query_devices()) if d["max_output_channels"] >= 2]
+    if want:
+        hits = [(i, d) for i, d in devs if want in d["name"].lower()]
+        hits.sort(key=lambda x: ("hands-free" in x[1]["name"].lower(), "headset" in x[1]["name"].lower()))
+        if hits:
+            return hits[0][0], hits[0][1]["name"]
+        print(f"[audio] no output device matching {want!r}; using the default. Devices:")
+        for i, d in devs:
+            print(f"    {d['name']}")
+    i = sd.default.device[1]
+    return None, (sd.query_devices(i)["name"] if i is not None and i >= 0 else "default")
+
+
+class LivePlayer:
+    """Non-blocking live output: the reflex loop pushes blocks, a sounddevice callback plays them.
+    (A blocking write would stall the loop whenever a Bluetooth device's buffer is full.)"""
+
+    def __init__(self, sample_rate: int, device: str = "", max_s: float = 0.6):
+        import collections
+        import threading
+        import sounddevice as sd
+        self.buf = collections.deque()
+        self.have = 0
+        self.max = int(max_s * sample_rate)
+        self.lock = threading.Lock()
+        idx, self.name = pick_output(device)
+        self.stream = sd.OutputStream(samplerate=sample_rate, channels=2, dtype="float32", device=idx,
+                                      latency="high", callback=self._cb)
+        self.stream.start()
+        print(f"[audio] playing on: {self.name}", flush=True)
+
+    def _cb(self, out, frames, _time, _status) -> None:
+        out.fill(0)
+        n = 0
+        with self.lock:
+            while n < frames and self.buf:
+                b = self.buf[0]
+                k = min(frames - n, len(b))
+                out[n:n + k] = b[:k]
+                n += k
+                if k < len(b):
+                    self.buf[0] = b[k:]
+                else:
+                    self.buf.popleft()
+            self.have -= n
+
+    def write(self, block: np.ndarray) -> None:
+        with self.lock:
+            self.buf.append(np.asarray(block, np.float32))
+            self.have += len(block)
+            while self.have > self.max and len(self.buf) > 1:     # fell behind: drop the oldest, stay live
+                self.have -= len(self.buf.popleft())
+
+    def close(self) -> None:
+        try:
+            self.stream.stop()
+            self.stream.close()
+        except Exception:
+            pass
 
 
 class AudioSink:

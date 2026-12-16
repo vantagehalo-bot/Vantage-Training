@@ -99,8 +99,9 @@ class AudioRing:
 class Engine:
     def __init__(self, source: str = "sim:mall_mix", mode: str = "test", vlm: str = "mock", chat: str = "none",
                  chat_model: str = "", play_audio: bool = False, motors: bool = False, fps: float = 15.0, seed: int = 0,
-                 region: str = "", listen: str = "", step_m: Optional[float] = None):
+                 region: str = "", listen: str = "", step_m: Optional[float] = None, audio_device: str = ""):
         self.source_spec = source
+        self.audio_device = audio_device
         self.mode = mode
         self.vlm_backend = vlm
         self.chat_backend = chat
@@ -115,7 +116,7 @@ class Engine:
         self.running = False
         self.thread: Optional[threading.Thread] = None
         self.haptics = Haptics(enable=motors)
-        self.sink = None
+        self.player = None
         self.frame: Optional[Frame] = None
         self.out: Optional[HUDOutput] = None
         self.fps_meas = 0.0
@@ -178,8 +179,11 @@ class Engine:
                 self.listen_error = f"{type(e).__name__}: {e}"
                 print(f"[voice] microphone unavailable: {self.listen_error}")
         if self.play_audio:
-            from ..audio_hrtf.renderer import AudioSink
-            self.sink = AudioSink(self.cfg.audio.sample_rate, live=True)
+            from ..audio_hrtf.renderer import LivePlayer
+            try:
+                self.player = LivePlayer(self.cfg.audio.sample_rate, self.audio_device)
+            except Exception as e:  # noqa: BLE001 - no sound card: the browser can still play it
+                print(f"[audio] live playback unavailable ({e})")
         self.running = True
         self.thread = threading.Thread(target=self._loop, daemon=True, name="reflex-loop")
         self.thread.start()
@@ -194,8 +198,8 @@ class Engine:
         if self.hud.vlm is not None:
             self.hud.vlm.close()
         self.haptics.close()
-        if self.sink is not None:
-            self.sink.close()
+        if self.player is not None:
+            self.player.close()
         if hasattr(self.src, "close"):
             self.src.close()
 
@@ -240,8 +244,8 @@ class Engine:
             self.frame, self.out = frame, out
             if out.audio is not None:
                 self.audio.push(out.audio)
-                if self.sink is not None:
-                    self.sink.stream and self.sink.stream.write(out.audio)
+                if self.player is not None:
+                    self.player.write(out.audio)
             self.haptics.set(out.haptics, frame.t)
             keys = {c.key for c in out.cues}
             for c in out.cues:
