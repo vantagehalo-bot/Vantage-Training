@@ -213,7 +213,7 @@ class LivePlayer:
         self.stream = None
         errors = []
         for idx, name, dev_sr in output_candidates(device):
-            for sr in dict.fromkeys(r for r in (dev_sr and int(dev_sr), 48000, 44100, sample_rate) if r):
+            for sr in dict.fromkeys(r for r in (dev_sr and int(dev_sr), 48000, 44100, 32000, 22050, 16000, sample_rate) if r):
                 for latency in ("high", None):
                     try:
                         kw = dict(samplerate=sr, channels=2, dtype="float32", device=idx, callback=self._cb)
@@ -222,7 +222,7 @@ class LivePlayer:
                         st = sd.OutputStream(**kw)
                         st.start()
                     except Exception as e:  # noqa: BLE001 - try the next combination
-                        errors.append(f"{name} @ {sr} Hz: {e}")
+                        errors.append(f"{name} [{idx}] @ {sr} Hz: {str(e).split('[')[0].strip()}")
                         continue
                     self.stream, self.name, self.sr_out = st, name, sr
                     break
@@ -231,7 +231,7 @@ class LivePlayer:
             if self.stream:
                 break
         if self.stream is None:
-            raise RuntimeError("no output worked: " + "; ".join(errors[-3:]))
+            raise RuntimeError("no output worked:\n    " + "\n    ".join(dict.fromkeys(errors)))
         self.max = int(max_s * self.sr_out)
         self._phase = 0.0
         self._prev = np.zeros(2, np.float32)
