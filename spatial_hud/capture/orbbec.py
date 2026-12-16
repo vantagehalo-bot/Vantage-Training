@@ -24,6 +24,20 @@ class CameraNotFound(RuntimeError):
 
 
 class OrbbecSource:
+    """Live Gemini 335L (or a .bag) as Frames for the reflex loop.
+
+    The IMU runs at ~200 Hz and the video at 30 Hz, so most framesets carry only motion data.
+    read() therefore drains framesets until a depth frame arrives, keeping the newest IMU sample
+    on the way. If no depth arrives for a few seconds it steps down to a simpler stream setup
+    (no colour alignment, then no IMU / colour) - some USB ports and firmware can't run them all.
+    """
+
+    LADDER = (dict(color=True, align=True, imu=True),
+              dict(color=True, align=False, imu=True),
+              dict(color=False, align=False, imu=True),
+              dict(color=False, align=False, imu=False))
+    NO_DEPTH_S = 3.0
+
     def __init__(self, width: int = 848, height: int = 480, fps: int = 30, downsample: int = 4,
                  color: bool = True, playback: str = "", record: str = ""):
         try:
@@ -31,47 +45,86 @@ class OrbbecSource:
         except ImportError as e:  # pragma: no cover - depends on hardware SDK
             raise CameraNotFound("pyorbbecsdk is not installed: pip install pyorbbecsdk2") from e
         self.ob = ob
+        self.size = (width, height, fps)
         self.downsample = downsample
+        self.playback = playback
+        self.record = record
         self.record_dev = None
-        if playback:
-            self.device = ob.PlaybackDevice(playback)
+        self.pipe = None
+        self.device = None
+        self.intr_full = None
+        self.last_accel = np.array([0.0, -9.81, 0.0])
+        self.last_gyro = np.zeros(3)
+        self.status = ""
+        self.ladder = [c for c in self.LADDER if color or not c["color"]]
+        self.step = 0
+        self.t0 = time.monotonic()
+        self._open()
+
+    # ------------------------------------------------------------------ setup
+    def _open(self) -> None:
+        ob = self.ob
+        opt = self.ladder[self.step]
+        if self.playback:
+            self.device = ob.PlaybackDevice(self.playback)
             self.pipe = ob.Pipeline(self.device)
         else:
             try:
                 self.pipe = ob.Pipeline()
             except Exception as e:  # pragma: no cover
-                raise CameraNotFound(f"No Orbbec camera found ({e}). Check the USB3 cable and udev rule.") from e
+                raise CameraNotFound(f"No Orbbec camera found ({e}). Check the USB3 cable and udev rule, "
+                                     "and close Orbbec Viewer or any other program using the camera.") from e
         cfg = ob.Config()
+        w, h, fps = self.size
         dl = self.pipe.get_stream_profile_list(ob.OBSensorType.DEPTH_SENSOR)
         try:
-            dprof = dl.get_video_stream_profile(width, height, ob.OBFormat.Y16, fps)
+            dprof = dl.get_video_stream_profile(w, h, ob.OBFormat.Y16, fps)
         except Exception:
             dprof = dl.get_default_video_stream_profile()
         cfg.enable_stream(dprof)
         self.color = False
-        if color:
+        if opt["color"]:
             try:
                 cl = self.pipe.get_stream_profile_list(ob.OBSensorType.COLOR_SENSOR)
-                cprof = cl.get_default_video_stream_profile()
-                cfg.enable_stream(cprof)
-                cfg.set_align_mode(ob.OBAlignMode.SW_MODE)
+                cfg.enable_stream(cl.get_default_video_stream_profile())
+                if opt["align"]:
+                    cfg.set_align_mode(ob.OBAlignMode.SW_MODE)
                 self.color = True
             except Exception:
                 self.color = False
+        self.imu = False
+        if opt["imu"]:
+            try:
+                cfg.enable_accel_stream()
+                cfg.enable_gyro_stream()
+                self.imu = True
+            except Exception:
+                self.imu = False
         try:
-            cfg.enable_accel_stream()
-            cfg.enable_gyro_stream()
-            self.imu = True
+            cfg.set_frame_aggregate_output_mode(ob.OBFrameAggregateOutputMode.ANY_SITUATION)
         except Exception:
-            self.imu = False
-        cfg.set_frame_aggregate_output_mode(ob.OBFrameAggregateOutputMode.ANY_SITUATION)
+            pass
         self.pipe.start(cfg)
-        if record and not playback:
-            self.record_dev = ob.RecordDevice(self.pipe.get_device(), record)
-        self.intr_full = None
-        self.last_accel = np.array([0.0, -9.81, 0.0])
-        self.last_gyro = np.zeros(3)
-        self.t0 = time.monotonic()
+        if self.record and not self.playback and self.record_dev is None:
+            self.record_dev = ob.RecordDevice(self.pipe.get_device(), self.record)
+        self.last_depth_t = time.monotonic()
+        self.got_depth = False
+        self.status = "camera: depth" + (" + colour" if self.color else "") + \
+            (" (aligned)" if self.color and opt["align"] else "") + (" + IMU" if self.imu else "")
+        print(self.status, flush=True)
+
+    def _step_down(self) -> None:
+        if self.step + 1 >= len(self.ladder):
+            self.last_depth_t = time.monotonic()      # nothing simpler to try; keep waiting
+            return
+        print(f"no depth frames for {self.NO_DEPTH_S:.0f}s with {self.status}; trying a simpler setup", flush=True)
+        try:
+            self.pipe.stop()
+        except Exception:
+            pass
+        self.step += 1
+        time.sleep(0.3)
+        self._open()
 
     def _intrinsics(self, w: int, h: int):
         if self.intr_full is None:
@@ -87,32 +140,49 @@ class OrbbecSource:
         s = self.downsample
         return (fx * w / W / s, fy * h / H / s, (cx + 0.5) * w / W / s - 0.5, (cy + 0.5) * h / H / s - 0.5)
 
-    def read(self, timeout_ms: int = 200) -> Optional[Frame]:
-        fs = self.pipe.wait_for_frames(timeout_ms)
-        t = time.monotonic() - self.t0
-        if fs is None:
-            return Frame(t=t, depth=None, accel=self.last_accel, gyro=self.last_gyro, intrinsics=(1, 1, 0, 0))
-        if self.imu:
+    # ------------------------------------------------------------------ frames
+    def _take_imu(self, fs) -> None:
+        if not self.imu:
+            return
+        try:
             a = fs.get_accel_frame()
             g = fs.get_gyro_frame()
-            if a is not None:
-                self.last_accel = np.array([a.get_x(), a.get_y(), a.get_z()], float)
-            if g is not None:
-                self.last_gyro = np.array([g.get_x(), g.get_y(), g.get_z()], float)
-        d = fs.get_depth_frame()
-        depth = None
-        intr = (1.0, 1.0, 0.0, 0.0)
-        if d is not None:
-            w, h = d.get_width(), d.get_height()
-            z = np.frombuffer(d.get_data(), dtype=np.uint16).reshape(h, w).astype(np.float32)
-            z *= d.get_depth_scale() / 1000.0
-            depth = downsample_depth(z, self.downsample)
-            intr = self._intrinsics(w, h)
-        rgb = None
-        if self.color:
-            c = fs.get_color_frame()
-            if c is not None:
-                rgb = _color_to_rgb(self.ob, c)
+        except Exception:
+            return
+        if a is not None:
+            self.last_accel = np.array([a.get_x(), a.get_y(), a.get_z()], float)
+        if g is not None:
+            self.last_gyro = np.array([g.get_x(), g.get_y(), g.get_z()], float)
+
+    def read(self, timeout_ms: int = 200) -> Optional[Frame]:
+        deadline = time.monotonic() + timeout_ms / 1000.0
+        d = c = None
+        while d is None:
+            left = int((deadline - time.monotonic()) * 1000)
+            if left <= 0:
+                break
+            fs = self.pipe.wait_for_frames(max(1, min(left, 100)))
+            if fs is None:
+                continue
+            self._take_imu(fs)
+            d = fs.get_depth_frame()
+            if self.color:
+                c = fs.get_color_frame() or c
+        t = time.monotonic() - self.t0
+        if d is None:
+            if time.monotonic() - self.last_depth_t > self.NO_DEPTH_S:
+                self._step_down()
+            return Frame(t=t, depth=None, accel=self.last_accel.copy(), gyro=self.last_gyro.copy(), intrinsics=(1, 1, 0, 0))
+        self.last_depth_t = time.monotonic()
+        if not self.got_depth:
+            self.got_depth = True
+            print(f"depth frames arriving ({self.status})", flush=True)
+        w, h = d.get_width(), d.get_height()
+        z = np.frombuffer(d.get_data(), dtype=np.uint16).reshape(h, w).astype(np.float32)
+        z *= d.get_depth_scale() / 1000.0
+        depth = downsample_depth(z, self.downsample)
+        intr = self._intrinsics(w, h)
+        rgb = _color_to_rgb(self.ob, c) if c is not None else None
         return Frame(t=t, depth=depth, accel=self.last_accel.copy(), gyro=self.last_gyro.copy(), intrinsics=intr, rgb=rgb)
 
     def frames(self) -> Iterator[Frame]:
@@ -121,8 +191,11 @@ class OrbbecSource:
 
     def close(self) -> None:
         if self.record_dev is not None:
-            del self.record_dev
-        self.pipe.stop()
+            self.record_dev = None
+        try:
+            self.pipe.stop()
+        except Exception:
+            pass
 
 
 def _color_to_rgb(ob, c) -> Optional[np.ndarray]:
@@ -139,3 +212,34 @@ def _color_to_rgb(ob, c) -> Optional[np.ndarray]:
     except Exception:
         return None
     return None
+
+
+def diagnose(seconds: float = 3.0) -> None:
+    """python -m spatial_hud.capture.orbbec : which stream setups deliver depth on this machine."""
+    import pyorbbecsdk as ob
+    for opt in OrbbecSource.LADDER:
+        name = "depth" + (" + colour" if opt["color"] else "") + (" (aligned)" if opt["align"] else "") + \
+            (" + IMU" if opt["imu"] else "")
+        try:
+            src = OrbbecSource.__new__(OrbbecSource)
+            src.ob, src.size, src.downsample, src.playback, src.record = ob, (848, 480, 30), 4, "", ""
+            src.record_dev, src.intr_full, src.ladder, src.step = None, None, [opt], 0
+            src.last_accel, src.last_gyro, src.t0 = np.array([0.0, -9.81, 0.0]), np.zeros(3), time.monotonic()
+            src.NO_DEPTH_S = 1e9
+            src._open()
+            n = nd = nc = 0
+            t = time.monotonic()
+            while time.monotonic() - t < seconds:
+                f = src.read()
+                n += 1
+                nd += f.depth is not None
+                nc += f.rgb is not None
+            src.close()
+            print(f"  {name:32s} depth {nd}/{n}  colour {nc}/{n}   accel {np.round(src.last_accel, 1)}")
+        except Exception as e:  # noqa: BLE001
+            print(f"  {name:32s} ERROR {type(e).__name__}: {e}")
+        time.sleep(1.0)
+
+
+if __name__ == "__main__":
+    diagnose()
