@@ -66,9 +66,8 @@ python vision/demo_app.py                      # open http://localhost:7860
   *stock model vs Vantage model* side by side and speaks the sentence the wearer would hear.
 * **Live webcam tab**: real-time detection of the room.
 * **How it works tab**: the 5-step story for visitors.
-* *Ask Claude* (optional): a richer scene description from a large vision-language model
-  (set `ANTHROPIC_API_KEY`). The on-device model keeps you safe in real time; the cloud
-  model answers "what kind of place is this?".
+* For the Gemini 335L version (voice assistant, wearer and test modes), see
+  `python -m spatial_hud --app` in [`spatial_hud/README.md`](../spatial_hud/README.md).
 
 ### D. On the wearable (Raspberry Pi + AI Camera)
 ```bash

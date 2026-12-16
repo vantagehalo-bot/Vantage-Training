@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vantage</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<main class="start">
+  <div class="wrap">
+    <div class="brand"><span class="logo"></span>Vantage Halo</div>
+    <h1>How do you want to run it?</h1>
+    <p class="lead">Both modes run the same system: depth camera, 3D-audio alerts, vibration motors and the voice assistant.
+      They differ only in what you see.</p>
+    <div class="modes">
+      <a class="mode" href="/wearer" id="m-wearer">
+        <div class="art" aria-hidden="true">
+          <svg width="120" height="80" viewBox="0 0 120 80"><circle cx="60" cy="40" r="26" fill="currentColor" opacity=".9"/>
+            <rect x="55" y="27" width="10" height="18" rx="5" fill="var(--surface)"/><path d="M49 40a11 11 0 0 0 22 0M60 51v5" stroke="var(--surface)" stroke-width="3" fill="none" stroke-linecap="round"/>
+            <path d="M20 40c0-8 4-14 8-18M100 40c0-8-4-14-8-18M12 40c0-12 6-22 12-28M108 40c0-12-6-22-12-28" stroke="currentColor" stroke-width="3" fill="none" stroke-linecap="round" opacity=".35"/></svg>
+        </div>
+        <span class="kicker">Real use</span>
+        <h2>Wearer mode</h2>
+        <p>Voice only. The wearer talks to Vantage and it talks back, like a spoken chatbot that can see the way ahead.</p>
+        <ul><li>“What's ahead?” “Is it clear?” “Which way?” “Where's the door?”</li>
+          <li>Hazard alerts keep running underneath and always come first</li>
+          <li>No overlay: this is what the Halo runs</li></ul>
+        <span class="go">Start wearer mode →</span>
+      </a>
+      <a class="mode" href="/test" id="m-test">
+        <div class="art" aria-hidden="true">
+          <svg width="160" height="90" viewBox="0 0 160 90"><rect x="4" y="6" width="96" height="58" rx="6" fill="#1c1e24"/>
+            <rect x="22" y="22" width="16" height="34" rx="3" fill="none" stroke="#f08a24" stroke-width="2.5"/>
+            <rect x="62" y="28" width="12" height="26" rx="3" fill="none" stroke="#e0b100" stroke-width="2"/>
+            <path d="M52 58 L52 46 M48 50 L52 46 L56 50" stroke="#2fbf6c" stroke-width="2.5" fill="none"/>
+            <rect x="108" y="6" width="48" height="58" rx="6" fill="none" stroke="currentColor" opacity=".3"/>
+            <circle cx="132" cy="52" r="3" fill="currentColor"/><circle cx="124" cy="30" r="4" fill="#f08a24"/><circle cx="142" cy="22" r="4" fill="#e0b100"/>
+            <rect x="4" y="70" width="152" height="14" rx="4" fill="currentColor" opacity=".08"/></svg>
+        </div>
+        <span class="kicker">For the team</span>
+        <h2>Test mode</h2>
+        <p>The overlay view for testing and demos: what the camera sees, what the system decides and what the wearer hears.</p>
+        <ul><li>Depth or colour view with the 5×3 grid, tracked people and drop-offs</li>
+          <li>Radar, simulated map, motors, latency, cue log</li>
+          <li>Simulator scenarios, drive the user with the arrow keys</li></ul>
+        <span class="go">Open test mode →</span>
+      </a>
+    </div>
+  </div>
+</main>
+<script src="/static/common.js"></script>
+</body>
+</html>

@@ -17,6 +17,7 @@ dependencies = [
 [project.optional-dependencies]
 camera = ["pyorbbecsdk2>=2.0"]          # Orbbec Gemini 335L (Pi: build from source if no wheel)
 audio = ["sounddevice>=0.4"]             # live playback to the Shokz (PortAudio)
+voice = ["vosk>=0.3.45", "sounddevice>=0.4"]  # offline speech input for --wearer
 sofa = ["h5py>=3.0"]                     # measured HRTFs (.sofa, e.g. SADIE II / CIPIC / KEMAR)
 pi = ["gpiozero>=2.0"]                   # vibration motors
 dev = ["pytest>=7"]

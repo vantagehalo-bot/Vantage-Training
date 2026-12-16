@@ -329,7 +329,7 @@ footer { padding-block: 30px 50px; color: var(--muted); font-size: 0.88rem; bord
       <p>Runs about 15 times a second inside the IMX500, works offline, and costs almost no battery. Safety warnings
       cannot wait for a network round-trip, so this is what keeps the wearer from walking into things.</p></div>
     <div class="panel"><h3>On request: a vision-language model</h3>
-      <p>A large model such as Claude can describe a whole scene or read a menu, but it needs the internet and a few seconds.
+      <p>A large vision-language model can describe a whole scene or read a menu, but it needs the internet and a few seconds.
       Vantage uses it for "tell me about this place", never for collision warnings.</p></div>
   </div>
 </section>

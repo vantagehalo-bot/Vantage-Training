@@ -30,7 +30,7 @@ python -m spatial_hud --list-scenarios
 python -m spatial_hud --simulate                         # mall_mix demo -> hud_out/*.mp4 (with binaural audio), sheet.png, wav
 python -m spatial_hud --simulate --scenario dense_crowd,stairs_down --compare --gif   # also render both baselines
 python -m spatial_hud --benchmark --seeds 3 --out bench_out   # ours vs baselines, every scenario (~4 min on 4 cores)
-pytest -q                                                # 69 tests incl. the full scenario matrix (~4 min)
+pytest -q tests/                                         # all tests incl. the full scenario matrix (~4 min)
 pytest -q -m "not slow"                                  # 53 fast unit tests (~8 s)
 ```
 
@@ -50,6 +50,54 @@ Each run also writes `telemetry.csv`, with per-frame timings `t_capture`, `t_poi
 `t_governor`, `t_hrtf_render`, `t_reflex`, `vlm_trigger` and `t_vlm_roundtrip`.
 
 Motor pins match `vantage_motors_test.py`: left GPIO17, right GPIO27, ahead GPIO22, drop GPIO23.
+
+## The Vantage app: wearer mode and test mode
+
+```bash
+python -m spatial_hud --app                     # open http://127.0.0.1:8765 and choose a mode
+python -m spatial_hud --app --mode wearer       # start straight in one mode (or --mode test)
+python -m spatial_hud --app --source orbbec     # same app on the live Gemini 335L
+python -m spatial_hud --app --host 0.0.0.0      # reach it from a phone on the same Wi-Fi
+python -m spatial_hud --wearer                  # no screen at all: speak (Vosk) or type, hear the answers
+```
+
+**Wearer mode** is the real-use mode. It is minimal: one status line, the conversation and a big
+hold-to-talk button (the space bar works too). The safety reflexes keep running underneath. You talk
+to Vantage, and it answers in under 30 words through the same audio channel as the hazard sounds.
+A spoken reply never covers a warning: danger cuts it off, and it is repeated afterwards.
+
+Things it understands, without any internet connection:
+- "what's ahead"
+- "is it clear"
+- "which way"
+- "how busy is it"
+- "any stairs"
+- "where's the door" (it keeps looking and says "Found it" when it sees one)
+- "quiet mode" / "normal mode"
+- "louder" / "softer"
+- "repeat"
+- "stop"
+- "what time is it"
+
+"What's ahead" and "where's …" also wake the scene describer (`--vlm`). Anything else goes to an
+optional chat model: `--chat ollama|gemini|openai`, with the key read from the environment.
+
+**Test mode** is for the team. It shows:
+- the depth or colour camera with the grid, tracks, drop-offs and free-path overlay;
+- a radar of the sounds around the head;
+- the simulator map, which you can drive yourself with the arrow keys or WASD;
+- the motors, the cue log ("what the wearer hears") and latency;
+- the same chat box.
+
+Scenarios can be switched live, and the sound plays in the browser.
+
+Microphone notes:
+- In the browser, push-to-talk uses the Web Speech API. That needs Chrome or Edge on `localhost` or https; otherwise type.
+- `--wearer` uses offline Vosk:
+  - install it with `pip install vosk sounddevice`;
+  - download a small English model and pass it with `--vosk-model` or `VOSK_MODEL`;
+  - start each request with "Vantage…". After it answers you have 6 s for a follow-up without the wake word.
+- Without Vosk, `--wearer` reads typed lines.
 
 ## How it works
 
@@ -148,10 +196,12 @@ The two baselines:
 | `cognition/governor.py` | the attention budget: what the user hears and feels |
 | `audio_hrtf/` | parametric/SOFA HRTF, sound grains, espeak-ng TTS, renderer + limiter |
 | `vlm_gate/` | trigger gate, Ollama/Gemini/OpenAI/mock clients, worker process |
+| `assistant/` | the spoken assistant: intents answered from depth, find-and-report, optional chat model, Vosk/keyboard input |
+| `app/` | the two-mode web app: engine, stdlib HTTP server, overlay renderer, `static/` pages |
 | `runtime/` | reflex-loop HUD, real-time runner, shared memory IPC, telemetry |
 | `sim/` | world, social-force pedestrians, synthetic depth+IMU camera, 18 scenarios, user model, episodes, visualiser |
 | `benchmarks/run_benchmark.py` | headless benchmark: ours vs baselines |
-| `tests/test_spatial_hud.py` (repo root) | unit tests + scenario matrix |
+| `tests/test_spatial_hud.py`, `tests/test_app.py` (repo root) | unit tests, scenario matrix, assistant and app tests |
 
 API keys come only from the environment (`GEMINI_API_KEY`, `OPENAI_API_KEY`); none are stored in code. Ollama
 defaults to `http://localhost:11434`.

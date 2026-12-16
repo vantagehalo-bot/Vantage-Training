@@ -60,6 +60,9 @@ class Governor:
         self.prev_density = 0
         self.sensor_bad_since: Optional[float] = None
         self.speech_log: List[Tuple[float, str]] = []
+        #: quiet mode (wearer asked for fewer sounds): only drop-offs, STOP, head height and caution
+        self.quiet = False
+        self.n_replies = 0
 
     # ------------------------------------------------------------------ inputs
     def push_speech(self, t: float, text: str, az_deg: float, band: int = 1) -> None:
@@ -72,6 +75,30 @@ class Governor:
         cue = Cue(kind=CueKind.SPEECH, key=f"speech:{text}", az_deg=float(np.clip(az_deg, -90, 90)),
                   band=band, text=text, urgency=0.3, pulse_hz=0.0)
         self.speech_q.append((t, cue))
+
+    def push_reply(self, t: float, text: str, az_deg: float = 0.0) -> None:
+        """An answer to something the wearer asked. Longer than a whisper, queued ahead of
+        whispers, still cut by any danger cue (and then said again once it is safe)."""
+        text = clamp_words(text, self.cfg.reply_max_words)
+        if not text:
+            return
+        self.n_replies += 1
+        cue = Cue(kind=CueKind.SPEECH, key=f"reply:{self.n_replies}", az_deg=float(np.clip(az_deg, -90, 90)),
+                  band=1, text=text, urgency=0.5, pulse_hz=0.0, timbre="reply")
+        # a new answer replaces any older answer still waiting
+        self.speech_q = deque((tq, c) for tq, c in self.speech_q if c.timbre != "reply")
+        self.speech_q.appendleft((t, cue))
+
+    def stop_speaking(self, t: float) -> None:
+        """Wearer said "stop": drop everything queued and cut what is playing."""
+        self.speech_q.clear()
+        if self.speaking is not None:
+            self.speaking = None
+            self.speaking_until = t
+
+    @property
+    def is_speaking(self) -> bool:
+        return self.speaking is not None
 
     def push_whispers(self, t: float, tags: List[VLMTag]) -> None:
         for tag in tags:
@@ -149,7 +176,7 @@ class Governor:
             tr = best.get(int(tier))
             if tr is None:
                 continue
-            if tier == Tier.SOFT and crowded:
+            if tier == Tier.SOFT and (crowded or self.quiet):
                 continue   # crowd mode: in a busy space the 5 s tier is noise; keep only caution + stop
             if tier == Tier.STOP:
                 u, rate = 1.0, 6.0
@@ -162,7 +189,7 @@ class Governor:
 
         # free-path beacon (only when going straight on would not work)
         danger = any(c.kind <= CueKind.STOP for c in cands)
-        if cfg.beacon_enable and free is not None and not danger:
+        if cfg.beacon_enable and free is not None and not danger and not self.quiet:
             # only when walking straight on is blocked and a clearly better gap exists
             k0 = int(np.argmin(np.abs(free.headings_deg)))
             straight = float(free.clearance_m[k0])
@@ -173,7 +200,8 @@ class Governor:
 
         # crowd summary (speech, rate limited, on rising density only)
         if free is not None:
-            if free.density_level >= 2 and self.prev_density < 2 and t - self.last_crowd_t > cfg.crowd_summary_min_interval_s:
+            if free.density_level >= 2 and self.prev_density < 2 and not self.quiet \
+                    and t - self.last_crowd_t > cfg.crowd_summary_min_interval_s:
                 self.push_speech(t, "Crowd ahead, slow down", 0.0)
                 self.last_crowd_t = t
             self.prev_density = free.density_level
@@ -198,10 +226,15 @@ class Governor:
         if self.speaking is not None and t >= self.speaking_until:
             self.speaking = None
         if self.speaking is not None and danger:
+            cut = self.speaking
             self.speaking = None          # danger cuts speech
             self.speaking_until = t
-        while self.speech_q and t - self.speech_q[0][0] > cfg.speech_stale_s:
-            self.speech_q.popleft()
+            if cut.timbre == "reply" and not getattr(cut, "_retried", False):
+                again = replace(cut, key=cut.key + ":again")
+                again._retried = True     # an interrupted answer is repeated once, when it is safe
+                self.speech_q.appendleft((t, again))
+        self.speech_q = deque((tq, c) for tq, c in self.speech_q
+                              if t - tq <= (cfg.reply_stale_s if c.timbre == "reply" else cfg.speech_stale_s))
 
         # speech may start if nothing dangerous is playing and at most (budget-1) important
         # cues (caution or above) want the channel; it pre-empts soft cues and the beacon.

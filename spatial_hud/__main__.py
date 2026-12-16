@@ -1,5 +1,8 @@
 """Command line entry point.
 
+    python -m spatial_hud --app                           # web app: choose Wearer (voice only) or Test (overlay)
+    python -m spatial_hud --app --mode wearer --source orbbec --play --host 0.0.0.0   # on the Halo
+    python -m spatial_hud --wearer --source orbbec --play # Halo with no screen: talk to it (wake word "Vantage")
     python -m spatial_hud --simulate                      # end-to-end demo in a crowded mall (video + audio)
     python -m spatial_hud --simulate --scenario stairs_down --out demo_out
     python -m spatial_hud --list-scenarios
@@ -72,6 +75,71 @@ def _demo(args) -> int:
     return 0
 
 
+def _app(args) -> int:
+    from .app.engine import Engine
+    from .app.server import serve
+    source = args.source if args.source_set else "sim:" + (args.scenario if args.scenario_set else "mall_mix")
+    try:
+        eng = Engine(source=source, mode=args.mode or "test", vlm=args.vlm, chat=args.chat, chat_model=args.chat_model,
+                     play_audio=args.play, motors=not args.no_motors, fps=args.fps).start()
+    except Exception as e:  # noqa: BLE001
+        print(f"cannot start source {source!r}: {e}\n(use --source sim:<scenario> until the camera is attached)")
+        return 3
+    try:
+        serve(eng, args.host, args.port, fixed_mode=args.mode or "")
+    finally:
+        eng.stop()
+    return 0
+
+
+def _wearer_headless(args) -> int:
+    """The Halo with no screen: spatial alerts + spoken conversation (mic via Vosk, or typed over SSH)."""
+    import time as _t
+    from .app.engine import Engine
+    from .assistant.voice_in import KeyboardListener, VoskListener
+    source = args.source if args.source_set else "sim:" + (args.scenario if args.scenario_set else "mall_mix")
+    eng = Engine(source=source, mode="wearer", vlm=args.vlm, chat=args.chat, chat_model=args.chat_model,
+                 play_audio=args.play, motors=not args.no_motors, fps=args.fps).start()
+
+    printed = set()
+
+    def on_text(text: str) -> None:
+        print(f"you> {text}")
+        n0 = len(eng.assistant.log)
+        eng.say(text)
+        for turn in eng.assistant.log[n0:]:
+            printed.add(id(turn))
+            if turn.who == "vantage" and not turn.text.startswith("("):
+                print(f"vantage> {turn.text}")
+
+    listener = None
+    if args.vosk_model or os.environ.get("VOSK_MODEL"):
+        try:
+            listener = VoskListener(on_text, args.vosk_model, wake_word=True, is_busy=lambda: eng.hud.gov.is_speaking).start()
+            print('Listening. Say "Vantage, what\'s ahead?" (Ctrl+C to quit)')
+        except Exception as e:  # noqa: BLE001
+            print(f"microphone unavailable ({e}); type questions instead")
+    if listener is None:
+        KeyboardListener(on_text).start()
+        print("Type a question and press Enter (Ctrl+C to quit). Try: what's ahead / is it clear / which way / help")
+    if args.web:
+        from .app.server import serve
+        serve(eng, args.host, args.port, fixed_mode="wearer", block=False)
+    try:
+        while True:
+            _t.sleep(0.2)
+            for turn in list(eng.assistant.log):     # answers that arrive later (search results, chat model)
+                if id(turn) not in printed:
+                    printed.add(id(turn))
+                    if turn.who == "vantage" and not turn.text.startswith("("):
+                        print(f"vantage> {turn.text}")
+    except KeyboardInterrupt:
+        pass
+    finally:
+        eng.stop()
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="spatial_hud", description="Zero-glance spatial audio HUD for the Vantage Halo")
     g = ap.add_mutually_exclusive_group()
@@ -79,6 +147,8 @@ def main(argv=None) -> int:
     g.add_argument("--benchmark", action="store_true", help="headless benchmark: ours vs baselines over all scenarios")
     g.add_argument("--realtime", action="store_true", help="real-time two-process runner (camera, bag or sim)")
     g.add_argument("--list-scenarios", action="store_true")
+    g.add_argument("--app", action="store_true", help="web app with two modes: wearer (voice only) and test (overlay)")
+    g.add_argument("--wearer", action="store_true", help="headless wearer mode: alerts + spoken conversation, no screen")
     ap.add_argument("--scenario", default="mall_mix", help="scenario name(s), comma separated")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--seeds", type=int, default=3, help="benchmark: seeds per scenario")
@@ -94,7 +164,18 @@ def main(argv=None) -> int:
     ap.add_argument("--play", action="store_true", help="realtime: play audio on the default output (Shokz)")
     ap.add_argument("--no-motors", action="store_true")
     ap.add_argument("--workers", type=int, default=os.cpu_count() or 2)
-    args = ap.parse_args(argv)
+    ap.add_argument("--mode", choices=["test", "wearer"], default=None, help="--app: open straight into one mode")
+    ap.add_argument("--host", default="127.0.0.1", help="--app: 0.0.0.0 to open it from a phone on the same Wi-Fi")
+    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--chat", default="none", choices=["none", "ollama", "gemini", "openai"],
+                    help="optional chat model for open questions (built-in answers work offline)")
+    ap.add_argument("--chat-model", default="")
+    ap.add_argument("--vosk-model", default="", help="--wearer: offline speech-recognition model folder")
+    ap.add_argument("--web", action="store_true", help="--wearer: also serve the minimal wearer page")
+    argv_list = sys.argv[1:] if argv is None else list(argv)
+    args = ap.parse_args(argv_list)
+    args.source_set = any(a == "--source" or a.startswith("--source=") for a in argv_list)
+    args.scenario_set = any(a == "--scenario" or a.startswith("--scenario=") for a in argv_list)
 
     if args.list_scenarios:
         from .sim.scenarios import SCENARIOS
@@ -123,6 +204,10 @@ def main(argv=None) -> int:
         return 0
     if args.simulate:
         return _demo(args)
+    if args.app:
+        return _app(args)
+    if args.wearer:
+        return _wearer_headless(args)
     ap.print_help()
     return 0
 

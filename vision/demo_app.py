@@ -19,9 +19,7 @@ Tabs
 from __future__ import annotations
 
 import argparse
-import base64
 import json
-import os
 import sys
 import time
 from pathlib import Path
@@ -224,7 +222,7 @@ def status_html(dist_cm, d, label, extra=""):
 # Tab callbacks
 # ---------------------------------------------------------------------------------------------
 
-def make_callbacks(E: Engine, claude_model: str):
+def make_callbacks(E: Engine):
     def analyse(img, conf, compare, landmarks):
         if img is None:
             return None, None, "", [], ""
@@ -312,35 +310,13 @@ Landmarks are mentioned but never raise an alarm.</div></div>"""
                f"{kept} of {len({d[0] for d in before})} object types still recognised")
         return draw(img, before, "Original"), draw(a, after, "Changed conditions"), msg
 
-    def ask_claude(img, spoken):
-        if img is None:
-            return "Take or upload a picture first."
-        if not os.environ.get("ANTHROPIC_API_KEY"):
-            return "Optional feature: set ANTHROPIC_API_KEY before starting the demo to enable it."
-        import anthropic
-        small = img
-        if max(img.shape[:2]) > 1024:
-            s = 1024 / max(img.shape[:2])
-            small = cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
-        ok, jpg = cv2.imencode(".jpg", small[:, :, ::-1], [cv2.IMWRITE_JPEG_QUALITY, 85])
-        msg = anthropic.Anthropic().messages.create(
-            model=claude_model, max_tokens=300,
-            system=("You are the voice of Vantage, a wearable that guides a blind person. In at most 3 short spoken "
-                    "sentences: first anything they could trip on, fall down or walk into, with direction and rough "
-                    "distance; then one sentence of context about the place. No markdown."),
-            messages=[{"role": "user", "content": [
-                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
-                                             "data": base64.b64encode(jpg.tobytes()).decode()}},
-                {"type": "text", "text": f"The on-camera detector said: {spoken or 'nothing'}. Describe the scene."}]}])
-        return "".join(b.text for b in msg.content if getattr(b, "type", "") == "text").strip()
-
     def live(img):
         if img is None:
             return None, ""
         dets = E.run(img, 0.4)
         return draw(img, dets), describe([Det(*d) for d in dets], include_landmarks=False)
 
-    return analyse, walk, fusion, robust, ask_claude, live
+    return analyse, walk, fusion, robust, live
 
 
 # ---------------------------------------------------------------------------------------------
@@ -432,7 +408,7 @@ Try it in the <b>Robustness lab</b> tab.</p>
 
 <h2>Why a small model on the camera?</h2>
 <p>Safety warnings must be instant and must work without internet. A small trained detector runs about 15 times a
-second inside the camera and costs almost no battery. Large vision-language models such as Claude can describe a whole
+second inside the camera and costs almost no battery. Large vision-language models can describe a whole
 scene in rich detail, but they need the internet and a few seconds, so Vantage uses them only for "tell me about this
 place", never for collision warnings.</p>
 
@@ -448,9 +424,9 @@ place", never for collision warnings.</p>
 # UI
 # ---------------------------------------------------------------------------------------------
 
-def build_ui(E: Engine, examples, claude_model, reports, run, stats):
+def build_ui(E: Engine, examples, reports, run, stats):
     import gradio as gr
-    analyse, walk, fusion, robust, ask_claude, live = make_callbacks(E, claude_model)
+    analyse, walk, fusion, robust, live = make_callbacks(E)
     ex = [[str(e)] for e in examples]
 
     with gr.Blocks(title="Vantage Vision") as demo:
@@ -476,14 +452,10 @@ def build_ui(E: Engine, examples, claude_model, reports, run, stats):
                             out_base = gr.Image(label="Stock camera model", height=330, show_label=True)
                             out_ours = gr.Image(label="Vantage model (ours)", height=330)
                         table = gr.Dataframe(headers=["object", "type", "confidence", "where"], label="Detections")
-                        with gr.Accordion("Ask Claude for a detailed description (optional, needs internet)", open=False):
-                            ask = gr.Button("Ask Claude", variant="secondary")
-                            claude_out = gr.Textbox(label="Claude says", lines=3)
                 outs = [out_ours, out_base, spoken, table, info]
                 for trig in (inp.change, conf.release, compare.change, landmarks.change):
                     trig(analyse, [inp, conf, compare, landmarks], outs)
                 speak.click(None, [spoken], None, js=SPEAK_JS)
-                ask.click(ask_claude, [inp, spoken], [claude_out]).then(None, [claude_out], None, js=SPEAK_JS)
 
             with gr.Tab("Walk simulator"):
                 gr.Markdown("**Simulate walking toward an obstacle.** The camera image zooms in as you approach while a "
@@ -572,7 +544,6 @@ def main() -> int:
     ap.add_argument("--reports", default=str(HERE / "reports"))
     ap.add_argument("--run", default=str(HERE / "runs" / "vantage"), help="training run folder (learning curve)")
     ap.add_argument("--stats", default=str(HERE / "reports" / "stats.json"))
-    ap.add_argument("--claude-model", default="claude-opus-5-5")
     ap.add_argument("--port", type=int, default=7860)
     ap.add_argument("--host", default="127.0.0.1", help="0.0.0.0 to allow phones on the same network")
     ap.add_argument("--share", action="store_true", help="temporary public gradio.live link")
@@ -590,7 +561,7 @@ def main() -> int:
     E.run(np.zeros((320, 320, 3), np.uint8))  # warm-up
     ex_dir = Path(args.examples)
     examples = sorted(ex_dir.glob("*.jpg")) if ex_dir.exists() else []
-    demo = build_ui(E, examples, args.claude_model, Path(args.reports), Path(args.run), Path(args.stats))
+    demo = build_ui(E, examples, Path(args.reports), Path(args.run), Path(args.stats))
     import gradio as gr
     theme = gr.themes.Base(primary_hue="neutral", neutral_hue="gray",
                            font=[gr.themes.GoogleFont("Inter"), "system-ui", "sans-serif"])

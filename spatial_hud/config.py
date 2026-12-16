@@ -108,6 +108,8 @@ class GovernorConfig:
     crowd_summary_min_interval_s: float = 12.0
     speech_max_words: int = 4
     speech_stale_s: float = 3.0
+    reply_max_words: int = 30        # spoken answers to the wearer's own questions
+    reply_stale_s: float = 15.0
     head_alert_m: float = 2.0
     obstacle_alert_m: float = 1.2    # static obstacle directly in corridor
 
